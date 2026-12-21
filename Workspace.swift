@@ -6,6 +6,7 @@ struct Entry: Codable, Identifiable, Equatable {
     var role: String
     var text: String
     var delivery: String?
+    var workingDirectory: String?
 
     mutating func recoverPending() {
         switch delivery {
@@ -34,9 +35,11 @@ struct Project: Codable, Identifiable {
     var folders: [String] = []
     var instructions = ""
     var model = ""
-    var effort = "medium"
+    var effort = ""
     var serviceTier: String?
-    var access = Access.readOnly
+    var access = Access.ask
+    // Explicit read-only networking also needs the CLI's per-turn sandbox policy.
+    var usesExec: Bool { access != .ask && !(access == .readOnly && network) }
     var network = false
     var chats = [Chat()]
 }
@@ -90,8 +93,19 @@ struct Engine {
         let nodes = (try? FileManager.default.contentsOfDirectory(atPath: versions.path)) ?? []
         let paths = nodes.sorted { $0.compare($1, options: .numeric) == .orderedDescending }
             .map { versions.appendingPathComponent($0 + "/bin").path }
-        env["PATH"] = (paths + ["/usr/local/bin", "/opt/homebrew/bin", env["PATH"] ?? "/usr/bin:/bin"]).joined(separator: ":")
+        // Finder does not inherit PATH additions from an interactive shell.
+        let tools = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ChatGptView/Tools", isDirectory: true)
+        let search = paths + ["/usr/local/bin", "/opt/homebrew/bin", env["PATH"] ?? "/usr/bin:/bin", tools.path]
+        env["PATH"] = search.joined(separator: ":")
         return env
+    }
+
+    static func configureCLI(_ process: Process, arguments: [String], directory: URL) {
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.environment = environment
+        process.arguments = ["codex"] + arguments
+        process.currentDirectoryURL = directory
     }
 
     static func isImage(_ path: String) -> Bool {
@@ -99,8 +113,17 @@ struct Engine {
     }
 
     static func prompt(project: Project, chat: Chat) -> String {
-        var parts = ["项目：\(project.name)", project.instructions]
-        if !project.folders.isEmpty { parts.append("项目目录：\n" + project.folders.joined(separator: "\n")) }
+        var parts = [String]()
+        if !project.instructions.isEmpty { parts.append(project.instructions) }
+        if project.folders.count > 1 { parts.append("其他项目目录：\n" + project.folders.dropFirst().joined(separator: "\n")) }
+        if project.access == .readOnly {
+            parts.append("当前项目只读。如果任务需要写入文件，说明需要切换至按需审批，并指出能在只读状态下先完成的检查。")
+        } else {
+            parts.append("用户要求制作成品时，请检查项目素材和本机工具，实际生成文件，验证可用性并提供本地文件链接。工具缺失或失败时主动尝试其他可行方法。若仍有障碍，说明已尝试的方法和具体原因。用户只要求咨询或方案时遵循其要求。")
+            if project.access == .ask {
+                parts.append("任务需要额外权限时，通过工具向用户申请。若沙盒阻止了必要的依赖下载或命令，请说明用途并申请一次授权，等待用户决定。优先使用项目或临时目录，避免修改系统环境。")
+            }
+        }
         let files = chat.attachments.filter { !isImage($0) }
         if !files.isEmpty { parts.append("请按任务需要读取以下本地文件：\n" + files.joined(separator: "\n")) }
         return (parts + [chat.draft]).filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -110,6 +133,8 @@ struct Engine {
 final class Workspace: ObservableObject {
     @Published var library = Library()
     @Published var busy = false
+    @Published var question: CLIQuestion?
+    var requests: [CLIQuestions] = []
     @Published var status = "正在检查登录状态"
     @Published var notice = ""
     @Published var signedIn = false
@@ -128,7 +153,7 @@ final class Workspace: ObservableObject {
     }
 
     var selectedEffort: String {
-        guard let model = selectedModelInfo else { return project.effort }
+        guard !project.effort.isEmpty, let model = selectedModelInfo else { return project.effort }
         return model.reasoningOptions.contains(where: { $0.id == project.effort })
             ? project.effort : model.defaultReasoningEffort
     }
@@ -192,10 +217,20 @@ final class Workspace: ObservableObject {
     private var database: URL { root.appendingPathComponent("projects.json") }
     private var task: Process?
     private var cancelled = false
-    private let disk = DispatchQueue(label: "chatdesk.projects", qos: .utility)
+    private let disk = DispatchQueue(label: "chatgptview.projects", qos: .utility)
     private var saveJob: DispatchWorkItem?
     private var loadFailed = false
-    private var session: Session?
+    private var session: ConversationSession?
+    // Hold unsent input rather than prompts built with a previous permission policy.
+    private var queue: [(id: UUID, draft: String, attachments: [String])] = []
+    @Published private(set) var activeAccess: Access?
+    var permissionPending: Bool { activeAccess.map { $0 != project.access } ?? false }
+    var canSteer: Bool { running && !permissionPending && !project.usesExec }
+
+    func changeAccess(_ access: Access) {
+        project.access = access
+        save()
+    }
 
     init(root: URL) {
         self.root = root
@@ -325,10 +360,15 @@ final class Workspace: ObservableObject {
 
     var running: Bool { session != nil }
 
+    var workingDirectory: URL {
+        if let path = project.folders.first { return URL(fileURLWithPath: path, isDirectory: true) }
+        return root.appendingPathComponent(project.id.uuidString, isDirectory: true)
+    }
+
     func send(queued: Bool = false) {
         guard !busy || running, !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard signedIn else { return }
-        let directory = root.appendingPathComponent(project.id.uuidString)
+        let directory = workingDirectory
         do {
             if project.folders.isEmpty { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
             for path in project.folders + chat.attachments where !FileManager.default.isReadableFile(atPath: path) {
@@ -336,21 +376,58 @@ final class Workspace: ObservableObject {
                 return
             }
         } catch { notice = error.localizedDescription; return }
-        let cwd = project.folders.first.map { URL(fileURLWithPath: $0) } ?? directory
-        if session == nil {
-            let next = Session(workspace: self, directory: cwd)
-            do { try next.start() }
-            catch { notice = error.localizedDescription; return }
-            session = next
-            busy = true
-        }
-        guard let active = session, !active.stopping else { return }
+        guard session?.stopping != true else { return }
         let entry = Entry(role: "你", text: ([chat.draft] + chat.attachments.map { "📎 " + $0 }).joined(separator: "\n"), delivery: "排队中")
         chat.entries.append(entry)
-        active.submit(entry.id, chat: chat, queued: queued)
+        let input = (id: entry.id, draft: chat.draft, attachments: chat.attachments)
         chat.draft = ""
         chat.attachments = []
+        if let active = session, canSteer, !queued {
+            var message = chat
+            message.draft = input.draft
+            message.attachments = input.attachments
+            active.submit(entry.id, chat: message, queued: false)
+        } else {
+            queue.append(input)
+            startQueuedTurn()
+        }
         save()
+    }
+
+    private func startQueuedTurn() {
+        guard session == nil, !queue.isEmpty else { return }
+        let next: ConversationSession
+        if project.usesExec {
+            next = CLIExecution(workspace: self, directory: workingDirectory)
+        } else {
+            let interactive = InteractiveCLI(workspace: self, directory: workingDirectory)
+            do { try interactive.start() }
+            catch {
+                notice = error.localizedDescription
+                discardQueue()
+                busy = false
+                return
+            }
+            next = interactive
+        }
+        let input = queue.removeFirst()
+        var message = chat
+        message.draft = input.draft
+        message.attachments = input.attachments
+        session = next
+        activeAccess = project.access
+        busy = true
+        next.submit(input.id, chat: message, queued: false)
+    }
+
+    func requeue(_ messages: [(id: UUID, draft: String, attachments: [String])]) {
+        for message in messages { setDelivery(message.id, "排队中") }
+        queue.insert(contentsOf: messages, at: 0)
+    }
+
+    private func discardQueue() {
+        for input in queue { setDelivery(input.id, "未发送") }
+        queue.removeAll()
     }
 
     func setDelivery(_ id: UUID, _ value: String?) {
@@ -360,13 +437,20 @@ final class Workspace: ObservableObject {
     }
 
     func cancelQueued(_ id: UUID) {
-        session?.cancelQueued(id)
+        if let index = queue.firstIndex(where: { $0.id == id }) {
+            queue.remove(at: index)
+            setDelivery(id, "已取消")
+        } else { session?.cancelQueued(id) }
     }
 
-    func finished(_ sender: Session) {
+    func finished(_ sender: ConversationSession, success: Bool) {
         guard session === sender else { return }
+        clearQuestions()
         session = nil
-        busy = false
+        activeAccess = nil
+        if !success || sender.stopping { discardQueue() }
+        if queue.isEmpty { busy = false }
+        else { startQueuedTurn() }
         save()
     }
 
@@ -409,10 +493,7 @@ final class Workspace: ObservableObject {
 
     private func launch(_ args: [String], cwd: URL, secret: String? = nil, finish: @escaping (Int32, String) -> Void) {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.environment = Engine.environment
-        process.arguments = ["codex"] + args
-        process.currentDirectoryURL = cwd
+        Engine.configureCLI(process, arguments: args, directory: cwd)
         let output = Pipe()
         let input = Pipe()
         process.standardInput = input

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct Transcript: View, Equatable {
     let entries: [Entry]
+    let directory: String
     let running: Bool
     let store: Workspace
     let inset: CGFloat
@@ -9,11 +10,11 @@ struct Transcript: View, Equatable {
     @State private var follow = true
 
     static func == (lhs: Transcript, rhs: Transcript) -> Bool {
-        lhs.panelWidth == rhs.panelWidth && lhs.inset == rhs.inset && lhs.running == rhs.running && lhs.entries == rhs.entries
+        lhs.directory == rhs.directory && lhs.panelWidth == rhs.panelWidth && lhs.inset == rhs.inset && lhs.running == rhs.running && lhs.entries == rhs.entries
     }
 
     var body: some View {
-        let rows = ConversationRow.group(entries)
+        let rows = ConversationRow.group(entries, directory: directory)
         if #available(macOS 11.0, *) {
             modernBody(rows: rows)
         } else {

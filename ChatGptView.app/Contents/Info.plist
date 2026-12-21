@@ -4,11 +4,11 @@
 <key>CFBundleName</key><string>ChatGptView</string>
 <key>CFBundleDisplayName</key><string>ChatGptView</string>
 <key>CFBundleIconFile</key><string>ChatGptView.icns</string>
-<key>CFBundleIdentifier</key><string>local.chatdesk.mac</string>
+<key>CFBundleIdentifier</key><string>local.chatgptview.mac</string>
 <key>CFBundleExecutable</key><string>ChatGptView</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>4</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>1.2</string>
 <key>LSMinimumSystemVersion</key><string>10.15</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict>

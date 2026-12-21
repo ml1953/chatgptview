@@ -64,6 +64,7 @@ struct Desk: View {
     }
 
     func setAccess(_ access: Access) {
+        guard store.project.access != access else { return }
         if access == .full {
             let alert = NSAlert()
             alert.messageText = "为“\(store.project.name)”启用完全访问？"
@@ -72,8 +73,7 @@ struct Desk: View {
             alert.addButton(withTitle: "启用完全访问")
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
-        store.project.access = access
-        store.save()
+        store.changeAccess(access)
     }
 
     func row(_ title: String, _ symbol: String, _ active: Bool, action: @escaping () -> Void) -> some View {
@@ -210,7 +210,7 @@ struct Desk: View {
         guard !store.busy else { return }
         store.project.model = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if let model = store.selectedModelInfo {
-            if !model.reasoningOptions.contains(where: { $0.id == store.project.effort }) {
+            if !store.project.effort.isEmpty && !model.reasoningOptions.contains(where: { $0.id == store.project.effort }) {
                 store.project.effort = model.defaultReasoningEffort
             }
             if let tier = store.project.serviceTier,
@@ -309,6 +309,7 @@ struct Desk: View {
                         }
                         if !model.reasoningOptions.isEmpty {
                             selectionHeading("推理强度")
+                            SelectionRow(title: "跟随 CLI", detail: "", selected: store.project.effort.isEmpty) { chooseEffort("") }
                             ForEach(model.reasoningOptions) { option in
                                 SelectionRow(title: option.name, detail: option.description,
                                              selected: store.selectedEffort == option.id) { chooseEffort(option.id) }
@@ -333,6 +334,16 @@ struct Desk: View {
     var accessMenu: some View {
         VStack(alignment: .leading, spacing: 2) {
             selectionHeading("权限")
+            if let active = store.activeAccess {
+                Text("当前任务使用「" + active.rawValue + "」。更改从下一轮生效，包含已排队的消息。")
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true).padding(8)
+                if store.permissionPending {
+                    Button("停止当前任务并取消排队") {
+                        showComposerPermissions = false
+                        store.stop()
+                    }.padding(8)
+                }
+            }
             ForEach(Access.allCases, id: \.self) { access in
                 SelectionRow(title: access.rawValue, detail: access.explanation,
                              selected: store.project.access == access) {
@@ -341,7 +352,7 @@ struct Desk: View {
                     showPermissions = false
                 }
             }
-        }.disabled(store.busy)
+        }.disabled(store.busy && !store.running)
     }
 
     private var attachmentButton: some View {
@@ -356,12 +367,12 @@ struct Desk: View {
     private var permissionButton: some View {
         Button(action: { showComposerPermissions.toggle() }) {
             HStack(spacing: 5) {
-                Text("权限 · " + store.project.access.rawValue).lineLimit(1)
+                Text((store.permissionPending ? "下轮 · " : "权限 · ") + store.project.access.rawValue).lineLimit(1)
                 CompatibleSymbol("chevron.down").font(.system(size: 9))
             }.font(.system(size: 12)).foregroundColor(.secondary)
                 .padding(.horizontal, 8).padding(.vertical, 6).contentShape(Capsule())
-        }.buttonStyle(PlainButtonStyle()).disabled(store.busy)
-            .compatibleHelp(store.project.access.explanation)
+        }.buttonStyle(PlainButtonStyle()).disabled(store.busy && !store.running)
+            .compatibleHelp(store.permissionPending ? "当前任务仍使用" + (store.activeAccess?.rawValue ?? "") + "，下轮切换权限" : store.project.access.explanation)
             .popover(isPresented: $showComposerPermissions, arrowEdge: .top) {
                 SelectionPanel { accessMenu }
             }
@@ -384,7 +395,7 @@ struct Desk: View {
                 }.frame(maxWidth: .infinity).padding(.horizontal, inset).padding(.top, 100)
             }.frame(maxWidth: .infinity)
         } else {
-            Transcript(entries: store.chat.entries, running: store.running, store: store, inset: inset, panelWidth: panelWidth)
+            Transcript(entries: store.chat.entries, directory: store.workingDirectory.path, running: store.running, store: store, inset: inset, panelWidth: panelWidth)
                 .equatable().id(store.chat.id)
         }
     }
@@ -417,6 +428,17 @@ struct Desk: View {
 
     var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let question = store.question {
+                QuestionCard(item: question, store: store).id(question.id)
+            }
+            if store.project.access == .readOnly {
+                HStack {
+                    Text("只读模式无法创建或修改文件。").foregroundColor(.secondary)
+                    Spacer()
+                    Button(store.running ? "下轮改为按需审批" : "切换到按需审批") { setAccess(.ask) }
+                        .compatibleHelp("允许在项目内写入，申请额外权限时询问")
+                }.font(.callout)
+            }
             if !store.notice.isEmpty {
                 HStack {
                     Text(store.notice).foregroundColor(.red).lineLimit(4)
@@ -430,7 +452,7 @@ struct Desk: View {
                 }.compatibleHelp(path)
             }
             Composer(text: $store.chat.draft,
-                     hint: store.running ? "继续补充指令，或排队等下一轮…" : "输入消息，Shift + 回车换行…") {
+                     hint: store.running ? (!store.canSteer ? "输入下一条消息，回车排队…" : "继续补充指令，或排队等下一轮…") : "输入消息，Shift + 回车换行…") {
                 store.send()
             }.frame(height: 66).id(store.chat.id)
             HStack {
@@ -447,7 +469,7 @@ struct Desk: View {
                     Button(action: { store.stop() }) { CompatibleSymbol("stop.fill") }
                         .compatibleHelp("停止当前任务和待执行指令")
                 }
-                if store.running {
+                if store.canSteer {
                     Button("排队") { store.send(queued: true) }
                         .disabled(emptyDraft).compatibleHelp("当前任务结束后按顺序执行")
                 }
@@ -456,7 +478,7 @@ struct Desk: View {
                         CompatibleSymbol("arrow.up.circle.fill").font(.system(size: 29))
                             .foregroundColor(emptyDraft ? .secondary : .primary)
                     }.buttonStyle(PlainButtonStyle()).disabled(emptyDraft)
-                        .compatibleHelp(store.running ? "追加到当前任务（回车）" : "发送（回车）")
+                        .compatibleHelp(store.running ? (!store.canSteer ? "排队（回车）" : "追加到当前任务（回车）") : "发送（回车）")
                 } else if !store.busy {
                     Button("选择登录方式") { chooseLogin() }
                 }
@@ -480,6 +502,14 @@ struct Desk: View {
                         }.compatibleHelp(showSidebar ? "收起侧边栏" : "展开侧边栏")
                         modelMenu
                         Spacer()
+                        Button(action: { store.choose(folders: true) }) {
+                            HStack(spacing: 5) {
+                                CompatibleSymbol("folder.badge.plus")
+                                Text(store.project.folders.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "添加文件夹")
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                        }.buttonStyle(PlainButtonStyle()).disabled(store.busy)
+                            .compatibleHelp("添加项目文件夹。当前工作目录为 " + store.workingDirectory.path)
                         Button(action: { settings = true }) { CompatibleSymbol("slider.horizontal.3") }
                             .compatibleHelp("项目设置").disabled(store.busy)
                     }.padding(14)
@@ -493,6 +523,43 @@ struct Desk: View {
                 }
             }.background(conversationBackground)
         }.sheet(isPresented: $settings) { preferences }
+    }
+}
+
+private struct QuestionCard: View {
+    let item: CLIQuestion
+    let store: Workspace
+    @State private var response = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Codex 需要你的选择").font(.headline)
+                Spacer()
+                Button("跳过") { store.answer(item, text: nil) }
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: item.title).fixedSize(horizontal: false, vertical: true)
+                    ForEach(item.options.indices, id: \.self) { index in
+                        Button(action: { store.answer(item, text: item.options[index].label) }) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: item.options[index].label).foregroundColor(.accentColor)
+                                Text(verbatim: item.options[index].detail).font(.caption).foregroundColor(.secondary)
+                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(PlainButtonStyle())
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: item.options.isEmpty ? 55 : 114)
+            if item.acceptsText {
+                HStack {
+                    if item.secret { SecureField("回答将发送给 Codex", text: $response) }
+                    else { TextField("输入回答", text: $response) }
+                    Button("提交") { store.answer(item, text: response) }
+                        .disabled(response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }.padding(10).background(Color.primary.opacity(0.05)).cornerRadius(10)
     }
 }
 
@@ -573,6 +640,7 @@ struct Message: View, Equatable {
                 } else {
                     content.lineSpacing(ChatTypography.spacing)
                 }
+                FileActions(entry: entry)
                 copyButton
             } else {
                 HStack {
@@ -590,7 +658,15 @@ struct Message: View, Equatable {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let store = Workspace(root: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("ChatDesk"))
+    let store: Workspace = {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let current = support.appendingPathComponent("ChatGptView")
+        // Preserve absolute paths in existing conversations and attachments.
+        let legacy = support.appendingPathComponent("ChatDesk")
+        let useLegacy = !FileManager.default.fileExists(atPath: current.appendingPathComponent("projects.json").path)
+            && FileManager.default.fileExists(atPath: legacy.appendingPathComponent("projects.json").path)
+        return Workspace(root: useLegacy ? legacy : current)
+    }()
     var window: NSWindow!
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 740),
@@ -599,7 +675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.contentView = NSHostingView(rootView: Desk(store: store))
         window.minSize = NSSize(width: 740, height: 530)
         window.center()
-        window.setFrameAutosaveName("ChatDeskNative")
+        window.setFrameAutosaveName("ChatGptViewNative")
         window.isReleasedWhenClosed = false
         let menu = NSMenu()
         NSApp.mainMenu = menu

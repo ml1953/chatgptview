@@ -11,17 +11,17 @@ cat > "$bundle/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>ChatGptView</string>
 <key>CFBundleDisplayName</key><string>ChatGptView</string>
 <key>CFBundleIconFile</key><string>ChatGptView.icns</string>
-<key>CFBundleIdentifier</key><string>local.chatdesk.mac</string>
+<key>CFBundleIdentifier</key><string>local.chatgptview.mac</string>
 <key>CFBundleExecutable</key><string>ChatGptView</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>4</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>1.2</string>
 <key>LSMinimumSystemVersion</key><string>10.15</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
 PLIST
-swiftc -O -module-cache-path "$TMPDIR/ChatDeskModules" -target x86_64-apple-macosx10.15 main.swift Workspace.swift Session.swift Composer.swift Activity.swift Transcript.swift -o "$bundle/MacOS/ChatGptView"
+swiftc -O -module-cache-path "$TMPDIR/ChatGptViewModules" -target x86_64-apple-macosx10.15 main.swift Workspace.swift Session.swift Questions.swift CLIExecution.swift Composer.swift Activity.swift Transcript.swift FileActions.swift -o "$bundle/MacOS/ChatGptView"
 codesign --force --sign - ChatGptView.app
 
 if [[ "${1:-}" == "--dmg" ]]; then
@@ -45,8 +45,8 @@ on run argv
     set targetFolder to POSIX file (item 1 of argv) as alias
     set wallpaper to POSIX file ((item 1 of argv) & "/.background/Install.png") as alias
     tell application "Finder"
-        open targetFolder
-        set w to container window of targetFolder
+        set w to make new Finder window to targetFolder
+        delay 1
         set current view of w to icon view
         set toolbar visible of w to false
         set statusbar visible of w to false

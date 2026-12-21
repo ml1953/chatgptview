@@ -19,8 +19,8 @@ enum Access: String, Codable, CaseIterable {
     var explanation: String {
         switch self {
         case .readOnly: return "允许读取和运行只读命令，禁止写入。"
-        case .ask: return "项目内可自动写入，Codex 申请额外权限时询问。"
-        case .auto: return "项目内自动执行，拒绝额外权限请求。"
+        case .ask: return "可在项目内制作文件。需要额外权限时会询问你。"
+        case .auto: return "通过 codex exec 在项目内执行，不申请额外权限。运行期间新消息排队。"
         case .full: return "命令可访问当前用户的文件和网络，无需审批。"
         }
     }
@@ -40,16 +40,13 @@ final class CodexServer {
     static let clientVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
     private let process = Process()
     private let input = Pipe()
-    private let writer = DispatchQueue(label: "chatdesk.requests")
+    private let writer = DispatchQueue(label: "chatgptview.requests")
     private var failure: ((String) -> Void)?
 
     func start(in directory: URL, receive: @escaping (Object) -> Void, failure: @escaping (String) -> Void) throws {
         self.failure = failure
         let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.environment = Engine.environment
-        process.arguments = ["codex", "app-server"]
-        process.currentDirectoryURL = directory
+        Engine.configureCLI(process, arguments: ["app-server"], directory: directory)
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -71,7 +68,7 @@ final class CodexServer {
             self.process.waitUntilExit()
             DispatchQueue.main.async { failure("Codex 进程提前退出，请检查登录和 CLI 配置。") }
         }
-        send(["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "ChatGptView", "version": Self.clientVersion]]])
+        send(["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "ChatGptView", "version": Self.clientVersion], "capabilities": ["experimentalApi": true, "requiredHumanApproval": true]]])
     }
 
     func send(_ message: Object) {
@@ -88,7 +85,8 @@ final class CodexServer {
     }
 }
 
-final class Session {
+// Interactive approvals require a bidirectional CLI channel.
+final class InteractiveCLI: ConversationSession {
     private weak var workspace: Workspace?
     private let project: Project
     private let model: String
@@ -99,6 +97,8 @@ final class Session {
     private struct Submission {
         let id: UUID
         let items: [Object]
+        let draft: String
+        let attachments: [String]
         var queued: Bool
     }
     private var waiting: [Submission] = []
@@ -120,7 +120,7 @@ final class Session {
     init(workspace: Workspace, directory: URL) {
         self.workspace = workspace
         self.project = workspace.project
-        model = workspace.selectedModel
+        model = workspace.project.model
         effort = workspace.selectedEffort
         previousThread = workspace.chat.thread
         self.directory = directory
@@ -139,7 +139,7 @@ final class Session {
         for pending in waiting { workspace?.setDelivery(pending.id, "未发送") }
         if let error = error { workspace?.append("错误", error) }
         server.close()
-        workspace?.finished(self)
+        workspace?.finished(self, success: error == nil && !stopping)
     }
 
     func stop() {
@@ -175,7 +175,7 @@ final class Session {
         for path in chat.attachments where Engine.isImage(path) {
             items.append(["type": "localImage", "path": path])
         }
-        waiting.append(Submission(id: id, items: items, queued: queued))
+        waiting.append(Submission(id: id, items: items, draft: chat.draft, attachments: chat.attachments, queued: queued))
         dispatchNext()
     }
 
@@ -194,6 +194,13 @@ final class Session {
             return
         }
         steering = !turn.isEmpty
+        if !steering && requestID > 10 && workspace?.permissionPending == true {
+            // A rejected steer must not become a new turn under stale permissions.
+            workspace?.requeue(waiting.map { ($0.id, $0.draft, $0.attachments) })
+            waiting.removeAll()
+            finish()
+            return
+        }
         guard let index = waiting.firstIndex(where: { !steering || !$0.queued }) else { return }
         let pending = waiting.remove(at: index)
         sending = pending
@@ -248,14 +255,18 @@ final class Session {
         let permissions = params["permissions"] as? Object ?? [:]
         let isGrant = method == "item/permissions/requestApproval"
         guard isGrant || method == "item/commandExecution/requestApproval" || method == "item/fileChange/requestApproval" else {
+            workspace?.notice = "当前版本暂不支持此工具请求（\(method)），已告知 Codex。"
             server.send(["id": id, "error": ["code": -32601, "message": "Unsupported request"]]); return
         }
         var allowed = false
-        if project.access == .ask {
+        if project.access == .ask && !stopping {
             let alert = NSAlert()
             alert.messageText = "允许此次额外权限请求？"
             let changes = pendingChanges[params["itemId"] as? String ?? ""]
-            let details = ["reason","cwd","command","grantRoot"].compactMap { params[$0] as? String }
+            var details = ["reason","cwd","command","grantRoot"].compactMap { params[$0] as? String }
+            for field in ["networkApprovalContext", "additionalPermissions"] {
+                if let detail = params[field] as? Object { details.append(String(describing: detail)) }
+            }
             alert.informativeText = (details + [changes ?? "", isGrant ? String(describing: permissions) : ""]).joined(separator: "\n")
             alert.addButton(withTitle: "拒绝")
             alert.addButton(withTitle: isGrant ? "允许本轮" : "允许一次")
@@ -270,9 +281,9 @@ final class Session {
         guard let store = workspace else { return }
         if let id = ids[key], let index = store.chat.entries.lastIndex(where: { $0.id == id }) {
             let previous = delta ? store.chat.entries[index].text : ""
-            store.chat.entries[index] = Entry(id: id, role: role, text: previous + text)
+            store.chat.entries[index] = Entry(id: id, role: role, text: previous + text, workingDirectory: directory.path)
         } else {
-            let entry = Entry(role: role, text: text)
+            let entry = Entry(role: role, text: text, workingDirectory: directory.path)
             ids[key] = entry.id
             store.chat.entries.append(entry)
         }
@@ -303,8 +314,20 @@ final class Session {
             return
         }
         flushText()
+        if event["method"] as? String == "serverRequest/resolved", let id = params["requestId"] as? AnyHashable {
+            workspace?.clearQuestions(id)
+            return
+        }
         if let method = event["method"] as? String, let id = event["id"] {
-            approve(method, params, id); return
+            if method == "item/tool/requestUserInput", let key = id as? AnyHashable {
+                workspace?.ask(params, id: key) { [weak self] result in
+                    guard let self = self, !self.ended else { return }
+                    self.server.send(["id": id, "result": result])
+                }
+            } else {
+                approve(method, params, id)
+            }
+            return
         }
         if event["id"] as? Int == requestID, let pending = sending {
             acknowledge(event, pending: pending)
@@ -323,6 +346,7 @@ final class Session {
         if method == "turn/completed", let info = params["turn"] as? Object {
             if let id = info["id"] as? String, id != turn { return }
             if stopping || info["status"] as? String == "interrupted" {
+                stopping = true
                 workspace?.append("系统", "已停止")
                 finish()
             } else if let error = info["error"] as? Object {
