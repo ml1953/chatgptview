@@ -15,43 +15,125 @@ struct Desk: View {
     @State private var showSpeed = false
     @State private var showComposerPermissions = false
     @State private var showPermissions = false
+    @State private var showProjects = false
+    @State private var showCreateProject = false
+    @State private var newProjectName = ""
+    @State private var showLoginChoice = false
+    @State private var showAPIKey = false
+    @State private var apiKey = ""
 
     func chooseLogin() {
         guard !store.busy else { return }
-        let alert = NSAlert()
-        alert.messageText = "选择登录方式"
-        alert.informativeText = "所有项目共用本机 Codex CLI 的登录凭据。切换后，终端中的 Codex 也会使用新的登录方式。"
-        alert.addButton(withTitle: "使用 API Key")
-        alert.addButton(withTitle: "使用 ChatGPT")
-        alert.addButton(withTitle: "取消")
-        let choice = alert.runModal()
-        if choice == .alertSecondButtonReturn {
-            settings = false
-            store.login()
-            return
-        }
-        guard choice == .alertFirstButtonReturn else { return }
-        let prompt = NSAlert()
-        prompt.messageText = "配置 OpenAI API Key"
-        prompt.informativeText = "密钥由 Codex CLI 保存。首次发送任务时会验证密钥是否可用。"
-        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 350, height: 26))
-        field.placeholderString = "粘贴 API Key"
-        prompt.accessoryView = field
-        prompt.window.initialFirstResponder = field
-        prompt.addButton(withTitle: "保存")
-        prompt.addButton(withTitle: "取消")
-        defer { field.stringValue = "" }
-        guard prompt.runModal() == .alertFirstButtonReturn else { return }
+        showLoginChoice = true
+    }
+
+    private func loginWithChatGPT() {
+        showLoginChoice = false
         settings = false
-        store.login(apiKey: field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
+        store.login()
+    }
+
+    private func loginWithAPIKey() {
+        apiKey = ""
+        showLoginChoice = false
+        showAPIKey = true
+    }
+
+    private func saveAPIKey() {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        showAPIKey = false
+        settings = false
+        store.login(apiKey: key)
+        apiKey = ""
+    }
+
+    private var loginChoicePanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.12))
+                    CompatibleSymbol("person.crop.circle.badge.checkmark").font(.system(size: 19)).foregroundColor(.accentColor)
+                }.frame(width: 44, height: 44)
+                Spacer()
+                Button(action: { showLoginChoice = false }) { CompatibleSymbol("xmark") }
+                    .buttonStyle(PlainButtonStyle()).foregroundColor(.secondary)
+            }.padding(.bottom, 18)
+            Text("选择登录方式").font(.system(size: 23, weight: .semibold)).tracking(-0.4)
+            Text("所有项目共用本机 Codex CLI 的登录凭据").font(.system(size: 13)).foregroundColor(.secondary).padding(.top, 6)
+            VStack(spacing: 8) {
+                loginMethodRow("使用 ChatGPT", "通过浏览器完成安全登录", "person.crop.circle", loginWithChatGPT)
+                loginMethodRow("使用 API Key", "使用 OpenAI API 密钥连接", "key.fill", loginWithAPIKey)
+            }.padding(.top, 24)
+            Text("切换后，终端中的 Codex 也会使用新的登录方式。")
+                .font(.system(size: 11)).foregroundColor(.secondary).padding(.top, 16)
+            HStack { Spacer(); Button("取消") { showLoginChoice = false } }.padding(.top, 24)
+        }.padding(24).frame(width: 420, height: 360).background(Color(NSColor.controlBackgroundColor))
+    }
+
+    private func loginMethodRow(_ title: String, _ detail: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.055))
+                    CompatibleSymbol(symbol).font(.system(size: 15)).foregroundColor(.secondary)
+                }.frame(width: 38, height: 38)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.system(size: 13, weight: .medium)).foregroundColor(.primary)
+                    Text(detail).font(.system(size: 11)).foregroundColor(.secondary)
+                }
+                Spacer()
+                CompatibleSymbol("chevron.right").font(.system(size: 11, weight: .medium)).foregroundColor(.secondary)
+            }.padding(11).background(Color(NSColor.textBackgroundColor))
+                .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.primary.opacity(0.06)))
+                .cornerRadius(11)
+        }.buttonStyle(PlainButtonStyle())
+    }
+
+    private var apiKeyPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.12))
+                    CompatibleSymbol("key.fill").font(.system(size: 18)).foregroundColor(.accentColor)
+                }.frame(width: 44, height: 44)
+                Spacer()
+                Button(action: { showAPIKey = false; apiKey = "" }) { CompatibleSymbol("xmark") }
+                    .buttonStyle(PlainButtonStyle()).foregroundColor(.secondary)
+            }.padding(.bottom, 18)
+            Text("配置 OpenAI API Key").font(.system(size: 22, weight: .semibold)).tracking(-0.35)
+            Text("密钥由 Codex CLI 保存，首次发送任务时会验证密钥是否可用。")
+                .font(.system(size: 13)).foregroundColor(.secondary).padding(.top, 6)
+            Text("API Key").font(.system(size: 12, weight: .medium)).foregroundColor(.secondary).padding(.top, 23).padding(.bottom, 8)
+            SecureField("粘贴 API Key", text: $apiKey, onCommit: saveAPIKey)
+                .textFieldStyle(PlainTextFieldStyle()).padding(.horizontal, 12).padding(.vertical, 11)
+                .background(Color(NSColor.textBackgroundColor)).overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(0.1)))
+                .cornerRadius(9)
+            HStack {
+                CompatibleSymbol("lock.fill").font(.system(size: 10)).foregroundColor(.secondary)
+                Text("密钥仅由本机 Codex CLI 管理").font(.system(size: 11)).foregroundColor(.secondary)
+                Spacer()
+            }.padding(.top, 12)
+            Spacer(minLength: 24)
+            HStack {
+                Spacer()
+                Button("取消") { showAPIKey = false; apiKey = "" }
+                Button("保存") { saveAPIKey() }.disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(24).frame(width: 440, height: 350).background(Color(NSColor.controlBackgroundColor))
     }
 
     func nameProject(create: Bool) {
+        if create {
+            newProjectName = ""
+            showCreateProject = true
+            return
+        }
         let alert = NSAlert()
-        alert.messageText = create ? "创建项目" : "重命名项目"
+        alert.messageText = "重命名项目"
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 26))
         field.placeholderString = "项目名称"
-        field.stringValue = create ? "" : store.project.name
+        field.stringValue = store.project.name
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
         alert.addButton(withTitle: "确定")
@@ -59,8 +141,108 @@ struct Desk: View {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        if create { store.create(name); query = "" }
-        else { store.project.name = name }
+        store.project.name = name
+    }
+
+    private func createProject() {
+        let name = newProjectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        store.create(name)
+        query = ""
+        showCreateProject = false
+    }
+
+    private var projectsPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("我的项目").font(.system(size: 23, weight: .semibold)).tracking(-0.4)
+                    Text("管理并切换你的工作空间").font(.system(size: 13)).foregroundColor(.secondary)
+                }
+                Spacer()
+                Button(action: { showProjects = false }) { CompatibleSymbol("xmark") }
+                    .buttonStyle(PlainButtonStyle()).foregroundColor(.secondary)
+            }.padding(.bottom, 22)
+            HStack(spacing: 10) {
+                CompatibleSymbol("folder").font(.system(size: 15)).foregroundColor(.secondary)
+                Text("项目").font(.system(size: 12, weight: .medium)).foregroundColor(.secondary)
+                Spacer()
+                Text("\(store.library.projects.count)").font(.system(size: 12, weight: .medium)).foregroundColor(.secondary)
+            }.padding(.horizontal, 12).padding(.bottom, 8)
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(Array(store.library.projects.enumerated()), id: \.element.id) { index, project in
+                        let selected = store.library.projectIndex == index
+                        Button {
+                            store.select(index)
+                            query = ""
+                            showProjects = false
+                        } label: {
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 10).fill(selected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.045))
+                                    CompatibleSymbol("folder.fill").font(.system(size: 16)).foregroundColor(selected ? .accentColor : .secondary)
+                                }.frame(width: 40, height: 40)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(project.name).font(.system(size: 14, weight: .medium)).foregroundColor(.primary).lineLimit(1)
+                                    Text("\(project.chats.count) 个对话").font(.system(size: 11)).foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                if selected { CompatibleSymbol("checkmark.circle.fill").foregroundColor(.accentColor) }
+                                else { CompatibleSymbol("chevron.right").font(.system(size: 11, weight: .medium)).foregroundColor(.secondary.opacity(0.65)) }
+                            }.padding(10).background(selected ? Color.accentColor.opacity(0.055) : Color(NSColor.textBackgroundColor))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(selected ? 0.09 : 0.055)))
+                                .cornerRadius(12).contentShape(RoundedRectangle(cornerRadius: 12))
+                        }.buttonStyle(PlainButtonStyle())
+                    }
+                }.padding(.vertical, 2)
+            }.frame(maxHeight: .infinity)
+            Button {
+                showProjects = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { nameProject(create: true) }
+            } label: {
+                HStack(spacing: 8) {
+                    CompatibleSymbol("plus").font(.system(size: 13, weight: .semibold))
+                    Text("创建项目").font(.system(size: 13, weight: .medium))
+                    Spacer()
+                }.foregroundColor(.primary).padding(.horizontal, 14).padding(.vertical, 11)
+                    .background(Color.primary.opacity(0.055)).cornerRadius(10)
+            }.buttonStyle(PlainButtonStyle()).padding(.top, 16)
+        }.padding(24).frame(width: 420, height: 500).background(Color(NSColor.controlBackgroundColor))
+    }
+
+    private var createProjectPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.12))
+                    CompatibleSymbol("folder.badge.plus").font(.system(size: 19)).foregroundColor(.accentColor)
+                }.frame(width: 44, height: 44)
+                Spacer()
+                Button(action: { showCreateProject = false }) { CompatibleSymbol("xmark") }
+                    .buttonStyle(PlainButtonStyle()).foregroundColor(.secondary)
+            }.padding(.bottom, 18)
+            Text("创建项目").font(.system(size: 23, weight: .semibold)).tracking(-0.4)
+            Text("为新的工作内容创建一个独立空间").font(.system(size: 13)).foregroundColor(.secondary).padding(.top, 6)
+            Text("项目名称").font(.system(size: 12, weight: .medium)).foregroundColor(.secondary).padding(.top, 24).padding(.bottom, 8)
+            TextField("例如：网站改版", text: $newProjectName, onCommit: createProject)
+                .textFieldStyle(PlainTextFieldStyle()).padding(.horizontal, 12).padding(.vertical, 11)
+                .background(Color(NSColor.textBackgroundColor)).overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(0.1)))
+                .cornerRadius(9)
+            HStack(spacing: 8) {
+                CompatibleSymbol("sparkle").foregroundColor(.accentColor)
+                Text("创建后会自动切换到新项目").font(.system(size: 11)).foregroundColor(.secondary)
+                Spacer()
+            }.padding(.top, 13)
+            Spacer(minLength: 28)
+            HStack {
+                Spacer()
+                Button("取消") { showCreateProject = false }
+                Button(action: createProject) {
+                    HStack(spacing: 6) { CompatibleSymbol("plus"); Text("创建项目") }
+                }.disabled(newProjectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(24).frame(width: 390, height: 340).background(Color(NSColor.controlBackgroundColor))
     }
 
     func setAccess(_ access: Access) {
@@ -115,7 +297,12 @@ struct Desk: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
-                        Text("项目").font(.system(size: 11, weight: .medium)).foregroundColor(.secondary)
+                        Button(action: { showProjects = true }) {
+                            HStack(spacing: 4) {
+                                Text("项目").font(.system(size: 11, weight: .medium))
+                                CompatibleSymbol("arrow.up.right").font(.system(size: 8, weight: .semibold))
+                            }.foregroundColor(.secondary)
+                        }.buttonStyle(PlainButtonStyle()).compatibleHelp("查看我的项目")
                         Spacer()
                         Button(action: { nameProject(create: true) }) { CompatibleSymbol("plus") }
                             .buttonStyle(PlainButtonStyle()).compatibleHelp("创建项目")
@@ -134,6 +321,16 @@ struct Desk: View {
                             store.library.projectIndex == result.projectIndex && store.library.chatIndex == result.chatIndex) {
                             store.select(result.projectIndex, chat: result.chatIndex)
                             query = ""
+                        }
+                        .contextMenu {
+                            Button(action: {
+                                store.removeChat(project: result.projectIndex, chat: result.chatIndex)
+                            }) {
+                                HStack {
+                                    CompatibleSymbol("trash")
+                                    Text("删除对话")
+                                }
+                            }.disabled(store.busy)
                         }
                     }
                 }
@@ -168,42 +365,86 @@ struct Desk: View {
     }
 
     var preferences: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text(store.project.name).font(.title).lineLimit(1)
-                Button("重命名") { nameProject(create: false) }
-                Spacer()
-                Button("完成") { store.save(); settings = false }
-            }
-            Group {
-            folders
-            Divider()
-            TextField("模型 ID（留空使用 Codex 默认模型）", text: $store.project.model)
-            Text("项目指令").font(.headline)
-            MultilineEditor(text: $store.project.instructions).frame(height: 80)
-                .border(Color.secondary.opacity(0.25))
-            Button(action: { showPermissions.toggle() }) {
-                HStack {
-                    Text("权限")
-                    Spacer()
-                    Text(store.project.access.rawValue).foregroundColor(.secondary)
-                    CompatibleSymbol("chevron.down")
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.12))
+                    CompatibleSymbol("slider.horizontal.3").font(.system(size: 18)).foregroundColor(.accentColor)
+                }.frame(width: 44, height: 44)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("项目设置").font(.system(size: 21, weight: .semibold)).tracking(-0.35)
+                    Text(store.project.name).font(.system(size: 12)).foregroundColor(.secondary).lineLimit(1)
                 }
-            }.buttonStyle(PlainButtonStyle())
-                .popover(isPresented: $showPermissions) { SelectionPanel { accessMenu } }
-            Text(store.project.access.explanation).foregroundColor(.secondary)
-            }
-            if store.project.access != .full {
-                Toggle("允许命令联网", isOn: $store.project.network)
-            }
-            Spacer()
-            HStack {
-                Button("移除项目") { settings = false; store.remove(project: true) }
-                Button("移除当前对话") { settings = false; store.remove(project: false) }
                 Spacer()
-                Button("切换登录方式") { chooseLogin() }
+                Button("重命名") { nameProject(create: false) }
+                Button("完成") { store.save(); settings = false }
+            }.padding(.bottom, 18)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        settingsSectionTitle("项目文件夹", symbol: "folder")
+                        folders
+                    }.settingsCard()
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        settingsSectionTitle("模型与指令", symbol: "sparkles")
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("模型 ID").font(.system(size: 12, weight: .medium)).foregroundColor(.secondary)
+                            TextField("留空使用 Codex 默认模型", text: $store.project.model)
+                                .textFieldStyle(PlainTextFieldStyle()).padding(10)
+                                .background(Color(NSColor.controlBackgroundColor)).cornerRadius(8)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("项目指令").font(.system(size: 12, weight: .medium)).foregroundColor(.secondary)
+                            MultilineEditor(text: $store.project.instructions).frame(height: 86)
+                                .padding(7).background(Color(NSColor.controlBackgroundColor)).cornerRadius(8)
+                        }
+                    }.settingsCard()
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        settingsSectionTitle("权限", symbol: "hand.raised")
+                        Button(action: { showPermissions.toggle() }) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(store.project.access.rawValue).font(.system(size: 13, weight: .medium)).foregroundColor(.primary)
+                                    Text(store.project.access.explanation).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(2)
+                                }
+                                Spacer()
+                                CompatibleSymbol("chevron.down").font(.system(size: 11, weight: .medium)).foregroundColor(.secondary)
+                            }.padding(11).background(Color(NSColor.controlBackgroundColor)).cornerRadius(9)
+                        }.buttonStyle(PlainButtonStyle())
+                            .popover(isPresented: $showPermissions) { SelectionPanel { accessMenu } }
+                        if store.project.access != .full {
+                            Toggle("允许命令联网", isOn: $store.project.network).font(.system(size: 12))
+                        }
+                    }.settingsCard()
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        settingsSectionTitle("账户", symbol: "person.crop.circle")
+                        HStack {
+                            Text(store.status).font(.system(size: 12)).foregroundColor(.secondary)
+                            Spacer()
+                            Button("切换登录方式") { chooseLogin() }
+                        }
+                    }.settingsCard()
+                }.padding(.bottom, 12)
             }
-        }.padding(24).frame(width: 600, height: 560)
+
+            HStack {
+                Button("移除项目") { settings = false; store.remove(project: true) }.foregroundColor(.red)
+                Button("移除当前对话") { settings = false; store.remove(project: false) }.foregroundColor(.secondary)
+                Spacer()
+                Text("更改会自动保存").font(.system(size: 11)).foregroundColor(.secondary)
+            }.padding(.top, 12)
+        }.padding(22).frame(width: 620, height: 650).background(Color(NSColor.controlBackgroundColor))
+    }
+
+    private func settingsSectionTitle(_ title: String, symbol: String) -> some View {
+        HStack(spacing: 7) {
+            CompatibleSymbol(symbol).font(.system(size: 12, weight: .medium)).foregroundColor(.secondary)
+            Text(title).font(.system(size: 13, weight: .semibold))
+        }
     }
 
     private func chooseModel(_ name: String) {
@@ -523,6 +764,20 @@ struct Desk: View {
                 }
             }.background(conversationBackground)
         }.sheet(isPresented: $settings) { preferences }
+            .sheet(isPresented: $showProjects) { projectsPanel }
+            .sheet(isPresented: $showCreateProject) { createProjectPanel }
+            .sheet(isPresented: $showLoginChoice) { loginChoicePanel }
+            .sheet(isPresented: $showAPIKey) { apiKeyPanel }
+    }
+}
+
+private extension View {
+    func settingsCard() -> some View {
+        self.padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(NSColor.textBackgroundColor))
+            .overlay(RoundedRectangle(cornerRadius: 13).stroke(Color.primary.opacity(0.055)))
+            .cornerRadius(13)
     }
 }
 

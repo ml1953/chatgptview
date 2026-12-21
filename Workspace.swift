@@ -341,6 +341,34 @@ final class Workspace: ObservableObject {
         save()
     }
 
+    func removeChat(project projectIndex: Int, chat chatIndex: Int) {
+        guard !busy,
+              library.projects.indices.contains(projectIndex),
+              library.projects[projectIndex].chats.indices.contains(chatIndex) else { return }
+        let chat = library.projects[projectIndex].chats[chatIndex]
+        let alert = NSAlert()
+        alert.messageText = "删除对话？"
+        alert.informativeText = "“\(chat.title)”的本地对话记录将被删除，关联文件和 Codex 会话将保留。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "删除")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+
+        var next = library
+        next.projects[projectIndex].chats.remove(at: chatIndex)
+        if next.projects[projectIndex].chats.isEmpty {
+            next.projects[projectIndex].chats = [Chat()]
+            if next.projectIndex == projectIndex { next.chatIndex = 0 }
+        } else if next.projectIndex == projectIndex {
+            if next.chatIndex == chatIndex {
+                next.chatIndex = min(chatIndex, next.projects[projectIndex].chats.count - 1)
+            } else if next.chatIndex > chatIndex {
+                next.chatIndex -= 1
+            }
+        }
+        library = next
+        save()
+    }
+
     func choose(folders: Bool) {
         let picker = NSOpenPanel()
         picker.canChooseDirectories = folders
