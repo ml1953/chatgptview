@@ -513,6 +513,12 @@ final class Workspace: ObservableObject {
         }
     }
 
+    func cancelLogin() {
+        cancelled = true
+        if let task = task, task.isRunning { task.terminate() }
+        busy = false
+    }
+
     func stop() {
         session?.stop()
         cancelled = true

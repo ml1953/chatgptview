@@ -19,6 +19,7 @@ struct Desk: View {
     @State private var showCreateProject = false
     @State private var newProjectName = ""
     @State private var showLoginChoice = false
+    @State private var showLoginProgress = false
     @State private var showAPIKey = false
     @State private var apiKey = ""
 
@@ -29,13 +30,16 @@ struct Desk: View {
 
     private func loginWithChatGPT() {
         showLoginChoice = false
+        showLoginProgress = true
         settings = false
         store.login()
     }
 
     private func loginWithAPIKey() {
+        store.cancelLogin()
         apiKey = ""
         showLoginChoice = false
+        showLoginProgress = false
         showAPIKey = true
     }
 
@@ -121,6 +125,44 @@ struct Desk: View {
                 Button("保存") { saveAPIKey() }.disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }.padding(24).frame(width: 440, height: 350).background(Color(NSColor.controlBackgroundColor))
+    }
+
+    private var loginProgressPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.12))
+                    CompatibleSymbol("safari").font(.system(size: 19)).foregroundColor(.accentColor)
+                }.frame(width: 44, height: 44)
+                Spacer()
+                Button(action: { store.cancelLogin(); showLoginProgress = false }) { CompatibleSymbol("xmark") }
+                    .buttonStyle(PlainButtonStyle()).foregroundColor(.secondary)
+            }.padding(.bottom, 18)
+            Text("在浏览器中完成登录").font(.system(size: 22, weight: .semibold)).tracking(-0.35)
+            Text("浏览器窗口已打开，请完成 ChatGPT 登录。完成后返回此窗口。")
+                .font(.system(size: 13)).foregroundColor(.secondary).padding(.top, 6)
+            HStack(spacing: 10) {
+                if #available(macOS 11.0, *) {
+                    ProgressView().scaleEffect(0.65)
+                } else {
+                    CompatibleSymbol("ellipsis")
+                }
+                Text(store.status).font(.system(size: 12)).foregroundColor(.secondary)
+                Spacer()
+            }.padding(12).background(Color(NSColor.textBackgroundColor)).cornerRadius(10).padding(.top, 22)
+            if !store.notice.isEmpty {
+                Text(store.notice).font(.system(size: 12)).foregroundColor(.red).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
+            }
+            Spacer(minLength: 24)
+            HStack {
+                Button("改用 API Key") { loginWithAPIKey() }
+                Spacer()
+                Button("关闭") { store.cancelLogin(); showLoginProgress = false }
+            }
+        }.padding(24).frame(width: 440, height: 350).background(Color(NSColor.controlBackgroundColor))
+            .onReceive(store.$signedIn) { signedIn in
+                if signedIn { showLoginProgress = false }
+            }
     }
 
     func nameProject(create: Bool) {
@@ -768,6 +810,7 @@ struct Desk: View {
             .sheet(isPresented: $showCreateProject) { createProjectPanel }
             .sheet(isPresented: $showLoginChoice) { loginChoicePanel }
             .sheet(isPresented: $showAPIKey) { apiKeyPanel }
+            .sheet(isPresented: $showLoginProgress) { loginProgressPanel }
     }
 }
 
