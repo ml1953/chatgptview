@@ -969,7 +969,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 740),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "ChatGptView"
+        window.title = ""
         window.contentView = NSHostingView(rootView: Desk(store: store))
         window.minSize = NSSize(width: 740, height: 530)
         window.center()
