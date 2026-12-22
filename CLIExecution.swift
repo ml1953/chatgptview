@@ -9,7 +9,7 @@ protocol ConversationSession: AnyObject {
 
 // codex exec owns each turn. Resume only the exact thread returned for this chat.
 final class CLIExecution: ConversationSession {
-    private weak var workspace: Workspace?
+    private weak var workspace: Conversation?
     private let directory: URL
     private let project: Project
     private let effort: String
@@ -21,7 +21,7 @@ final class CLIExecution: ConversationSession {
     private var failure: String?
     private(set) var stopping = false
 
-    init(workspace: Workspace, directory: URL) {
+    init(workspace: Conversation, directory: URL) {
         self.workspace = workspace
         self.directory = directory
         project = workspace.project

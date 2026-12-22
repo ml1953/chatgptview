@@ -1,6 +1,21 @@
 import SwiftUI
 import AppKit
 
+private struct RunningIndicator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSProgressIndicator {
+        let indicator = NSProgressIndicator()
+        indicator.style = .spinning
+        indicator.controlSize = .small
+        indicator.isIndeterminate = true
+        indicator.isDisplayedWhenStopped = false
+        indicator.setAccessibilityLabel("对话执行中")
+        indicator.startAnimation(nil)
+        return indicator
+    }
+
+    func updateNSView(_ indicator: NSProgressIndicator, context: Context) {}
+}
+
 struct Desk: View {
     @Environment(\.colorScheme) private var colorScheme
     private var conversationBackground: Color {
@@ -24,7 +39,7 @@ struct Desk: View {
     @State private var apiKey = ""
 
     func chooseLogin() {
-        guard !store.busy else { return }
+        guard !store.busy && !store.anyRunning else { return }
         showLoginChoice = true
     }
 
@@ -230,6 +245,9 @@ struct Desk: View {
                                     Text("\(project.chats.count) 个对话").font(.system(size: 11)).foregroundColor(.secondary)
                                 }
                                 Spacer()
+                                if store.isRunning(project: project.id) {
+                                    RunningIndicator().frame(width: 14, height: 14).compatibleHelp("对话执行中")
+                                }
                                 if selected { CompatibleSymbol("checkmark.circle.fill").foregroundColor(.accentColor) }
                                 else { CompatibleSymbol("chevron.right").font(.system(size: 11, weight: .medium)).foregroundColor(.secondary.opacity(0.65)) }
                             }.padding(10).background(selected ? Color.accentColor.opacity(0.055) : Color(NSColor.textBackgroundColor))
@@ -300,12 +318,13 @@ struct Desk: View {
         store.changeAccess(access)
     }
 
-    func row(_ title: String, _ symbol: String, _ active: Bool, action: @escaping () -> Void) -> some View {
+    func row(_ title: String, _ symbol: String, _ active: Bool, running: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
                 CompatibleSymbol(symbol).frame(width: 18)
                 Text(title).chatTextStyle().lineLimit(1)
                 Spacer()
+                if running { RunningIndicator().frame(width: 14, height: 14).compatibleHelp("对话执行中") }
             }.padding(.horizontal, 9).padding(.vertical, 7).contentShape(Rectangle())
                 .background(active ? Color.primary.opacity(0.09) : Color.clear).cornerRadius(8)
         }.buttonStyle(PlainButtonStyle())
@@ -351,7 +370,8 @@ struct Desk: View {
                     }.padding(.horizontal, 9).padding(.top, 10).padding(.bottom, 3)
                     ForEach(Array(store.library.projects.enumerated()), id: \.element.id) { index, project in
                         if query.isEmpty || project.name.localizedCaseInsensitiveContains(query) {
-                            row(project.name, "folder", store.library.projectIndex == index) {
+                            row(project.name, "folder", store.library.projectIndex == index,
+                                running: store.isRunning(project: project.id)) {
                                 store.select(index); query = ""
                             }
                         }
@@ -360,7 +380,8 @@ struct Desk: View {
                         .padding(.horizontal, 9).padding(.top, 17).padding(.bottom, 3)
                     ForEach(Array(chatResults.enumerated()), id: \.element.chat.id) { _, result in
                         row(result.chat.title, "bubble.left",
-                            store.library.projectIndex == result.projectIndex && store.library.chatIndex == result.chatIndex) {
+                            store.library.projectIndex == result.projectIndex && store.library.chatIndex == result.chatIndex,
+                            running: store.isRunning(chat: result.chat.id)) {
                             store.select(result.projectIndex, chat: result.chatIndex)
                             query = ""
                         }
@@ -372,7 +393,7 @@ struct Desk: View {
                                     CompatibleSymbol("trash")
                                     Text("删除对话")
                                 }
-                            }.disabled(store.busy)
+                            }.disabled(store.isRunning(chat: result.chat.id))
                         }
                     }
                 }
@@ -380,7 +401,6 @@ struct Desk: View {
             Divider()
             row(store.status, "person.crop.circle", false) { chooseLogin() }
         }.padding(.horizontal, 10).padding(.vertical, 12).frame(width: 252).background(Color(NSColor.controlBackgroundColor))
-            .disabled(store.busy)
     }
 
     var folders: some View {
@@ -933,11 +953,7 @@ struct Message: View, Equatable {
                     copyButton
                 }.font(.caption)
             } else if entry.role == "Codex" {
-                if entry.text.utf8.count > 1500 {
-                    LongReply(text: entry.text, width: width).frame(width: width).fixedSize(horizontal: false, vertical: true)
-                } else {
-                    content.lineSpacing(ChatTypography.spacing)
-                }
+                LongReply(text: entry.text, width: width).frame(width: width).fixedSize(horizontal: false, vertical: true)
                 FileActions(entry: entry)
                 copyButton
             } else {
@@ -992,7 +1008,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updates.check()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_ notification: Notification) { store.stop(); store.flush() }
+    func applicationWillTerminate(_ notification: Notification) { store.stopAll(); store.flush() }
 }
 
 signal(SIGPIPE, SIG_IGN)

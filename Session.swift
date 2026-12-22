@@ -87,7 +87,7 @@ final class CodexServer {
 
 // Interactive approvals require a bidirectional CLI channel.
 final class InteractiveCLI: ConversationSession {
-    private weak var workspace: Workspace?
+    private weak var workspace: Conversation?
     private let project: Project
     private let model: String
     private let effort: String
@@ -117,7 +117,7 @@ final class InteractiveCLI: ConversationSession {
     private var pendingChanges: [String: String] = [:]
 
 
-    init(workspace: Workspace, directory: URL) {
+    init(workspace: Conversation, directory: URL) {
         self.workspace = workspace
         self.project = workspace.project
         model = workspace.project.model

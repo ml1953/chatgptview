@@ -30,6 +30,7 @@ else
     [[ "$1" = exec && "$2" = --json ]] || exit 6
     text=$(cat)
     [[ "$text" == *"expect $5"* ]] || exit 7
+    if [[ "$text" == *slow* ]]; then sleep 1; fi
     if [[ "$text" == *followup* ]]; then
         [[ "$*" == *"resume mock"* ]] || exit 8
     fi
@@ -96,6 +97,70 @@ store.clearQuestions("old")
 store.answer(old, text: "ignore")
 precondition(store.question == nil)
 print("Questions OK")
+
+// Leave project A waiting for input while project B runs and drains its queue.
+store.create("后台交互项目")
+let projectA = store.project.id
+let chatA = store.chat.id
+store.chat.draft = "expect workspace-write"
+store.send()
+var deadline = Date().addingTimeInterval(10)
+while store.question == nil && Date() < deadline {
+    RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+}
+precondition(store.question != nil)
+let questionA = store.question!.id
+store.newChat()
+precondition(!store.running && store.question == nil && store.isRunning(project: projectA))
+store.chat.draft = "保留的草稿"
+store.create("并发执行项目")
+let projectB = store.project.id
+let chatB = store.chat.id
+store.changeAccess(.auto)
+store.chat.draft = "expect workspace-write"
+store.send()
+store.chat.draft = "followup expect workspace-write"
+store.send(queued: true)
+precondition(store.isRunning(project: projectA) && store.isRunning(project: projectB))
+let indexA = store.library.projects.firstIndex { $0.id == projectA }!
+let indexB = store.library.projects.firstIndex { $0.id == projectB }!
+store.select(indexA)
+precondition(!store.running && !store.busy && store.anyRunning && store.question == nil)
+deadline = Date().addingTimeInterval(10)
+while store.isRunning(project: projectB) && Date() < deadline { pump() }
+store.select(indexB)
+precondition(!store.running && !store.isRunning(project: projectB))
+precondition(store.chat.id == chatB && store.chat.entries.filter { $0.role == "Codex" }.count == 2)
+precondition(store.isRunning(chat: chatA) && store.question == nil)
+
+// Stopping B cancels B's queued input while A keeps its pending question.
+store.chat.draft = "slow expect workspace-write"
+store.send()
+store.chat.draft = "followup expect workspace-write"
+store.send(queued: true)
+let pendingB = store.chat.entries.last!.id
+store.stop()
+deadline = Date().addingTimeInterval(10)
+while store.running && Date() < deadline { pump() }
+precondition(!store.running && store.isRunning(chat: chatA))
+precondition(store.chat.entries.contains { $0.id == pendingB && $0.delivery == "未发送" })
+
+store.select(indexA)
+precondition(store.chat.draft == "保留的草稿" && !store.running)
+let chatIndexA = store.project.chats.firstIndex { $0.id == chatA }!
+store.select(indexA, chat: chatIndexA)
+precondition(store.running && store.question?.id == questionA)
+while let question = store.question {
+    store.answer(question, text: question.options.first?.label ?? "山河")
+}
+store.select(indexB)
+deadline = Date().addingTimeInterval(10)
+while store.isRunning(chat: chatA) && Date() < deadline { pump() }
+store.select(indexA, chat: chatIndexA)
+precondition(!store.anyRunning && store.question == nil)
+precondition(store.chat.id == chatA && store.chat.entries.filter { $0.role == "Codex" }.count == 1)
+precondition(!store.chat.entries.contains { $0.role == "错误" })
+print("Concurrent projects, background questions, queue isolation and stop isolation OK")
 store.flush()
 SWIFT
 swiftc -module-cache-path "$TMPDIR/ChatGptViewModules" "$work/Workspace.swift" Session.swift Questions.swift CLIExecution.swift "$work/main.swift" -o "$work/check"

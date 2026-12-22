@@ -35,7 +35,7 @@ final class CLIQuestions {
     }
 }
 
-extension Workspace {
+extension Conversation {
     func ask(_ params: Object, id: AnyHashable, reply: @escaping (Object) -> Void) {
         let questions = (params["questions"] as? [Object] ?? []).compactMap(CLIQuestion.init)
         guard !questions.isEmpty else { reply(["answers": Object()]); return }

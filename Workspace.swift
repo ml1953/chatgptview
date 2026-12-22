@@ -130,11 +130,150 @@ struct Engine {
     }
 }
 
+// A running session keeps its original project and chat while selection changes.
+final class Conversation {
+    private unowned let workspace: Workspace
+    let projectID: UUID
+    let chatID: UUID
+    private var projectIndex: Int { workspace.library.projects.firstIndex { $0.id == projectID }! }
+    private var chatIndex: Int { project.chats.firstIndex { $0.id == chatID }! }
+
+    init(workspace: Workspace, projectID: UUID, chatID: UUID) {
+        self.workspace = workspace
+        self.projectID = projectID
+        self.chatID = chatID
+    }
+
+    var project: Project { workspace.library.projects[projectIndex] }
+    var chat: Chat {
+        get { project.chats[chatIndex] }
+        set {
+            workspace.library.projects[projectIndex].chats[chatIndex] = newValue
+            workspace.scheduleSave()
+        }
+    }
+    var notice: String {
+        get { workspace.notice }
+        set { workspace.notice = newValue }
+    }
+    var selectedEffort: String { workspace.effort(for: project) }
+    var workingDirectory: URL { workspace.directory(for: project) }
+    var signedIn: Bool { workspace.signedIn }
+    var busy: Bool { workspace.loginBusy || running }
+    var running: Bool { session != nil }
+    var permissionPending: Bool { activeAccess.map { $0 != project.access } ?? false }
+    var canSteer: Bool { running && !permissionPending && !project.usesExec }
+    private var session: ConversationSession? {
+        willSet { workspace.objectWillChange.send() }
+    }
+    private var queue: [(id: UUID, draft: String, attachments: [String])] = []
+    private(set) var activeAccess: Access? {
+        willSet { workspace.objectWillChange.send() }
+    }
+    var question: CLIQuestion? {
+        willSet { workspace.objectWillChange.send() }
+    }
+    var requests: [CLIQuestions] = []
+
+    func save() { workspace.save() }
+    func append(_ role: String, _ text: String) {
+        chat.entries.append(Entry(role: role, text: text, workingDirectory: workingDirectory.path))
+    }
+    func stop() { session?.stop() }
+
+    func send(queued: Bool = false) {
+        guard !busy || running, !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard signedIn else { return }
+        let directory = workingDirectory
+        do {
+            if project.folders.isEmpty { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+            for path in project.folders + chat.attachments where !FileManager.default.isReadableFile(atPath: path) {
+                notice = "无法访问 \(path)，请重新选择。"
+                return
+            }
+        } catch { notice = error.localizedDescription; return }
+        guard session?.stopping != true else { return }
+        let entry = Entry(role: "你", text: ([chat.draft] + chat.attachments.map { "📎 " + $0 }).joined(separator: "\n"), delivery: "排队中")
+        chat.entries.append(entry)
+        let input = (id: entry.id, draft: chat.draft, attachments: chat.attachments)
+        chat.draft = ""
+        chat.attachments = []
+        if let active = session, canSteer, !queued {
+            var message = chat
+            message.draft = input.draft
+            message.attachments = input.attachments
+            active.submit(entry.id, chat: message, queued: false)
+        } else {
+            queue.append(input)
+            startQueuedTurn()
+        }
+        save()
+    }
+
+    private func startQueuedTurn() {
+        guard session == nil, !queue.isEmpty else { return }
+        let next: ConversationSession
+        if project.usesExec {
+            next = CLIExecution(workspace: self, directory: workingDirectory)
+        } else {
+            let interactive = InteractiveCLI(workspace: self, directory: workingDirectory)
+            do { try interactive.start() }
+            catch {
+                notice = error.localizedDescription
+                discardQueue()
+                return
+            }
+            next = interactive
+        }
+        let input = queue.removeFirst()
+        var message = chat
+        message.draft = input.draft
+        message.attachments = input.attachments
+        session = next
+        activeAccess = project.access
+        next.submit(input.id, chat: message, queued: false)
+    }
+
+    func requeue(_ messages: [(id: UUID, draft: String, attachments: [String])]) {
+        for message in messages { setDelivery(message.id, "排队中") }
+        queue.insert(contentsOf: messages, at: 0)
+    }
+
+    private func discardQueue() {
+        for input in queue { setDelivery(input.id, "未发送") }
+        queue.removeAll()
+    }
+
+    func setDelivery(_ id: UUID, _ value: String?) {
+        if let index = chat.entries.lastIndex(where: { $0.id == id }) {
+            chat.entries[index].delivery = value
+        }
+    }
+
+    func cancelQueued(_ id: UUID) {
+        if let index = queue.firstIndex(where: { $0.id == id }) {
+            queue.remove(at: index)
+            setDelivery(id, "已取消")
+        } else { session?.cancelQueued(id) }
+    }
+
+    func finished(_ sender: ConversationSession, success: Bool) {
+        guard session === sender else { return }
+        clearQuestions()
+        session = nil
+        activeAccess = nil
+        if !success || sender.stopping { discardQueue() }
+        if !queue.isEmpty { startQueuedTurn() }
+        save()
+    }
+
+}
+
 final class Workspace: ObservableObject {
     @Published var library = Library()
-    @Published var busy = false
-    @Published var question: CLIQuestion?
-    var requests: [CLIQuestions] = []
+    @Published fileprivate var loginBusy = false
+    var busy: Bool { loginBusy || running }
+    var question: CLIQuestion? { conversations[chat.id]?.question }
     @Published var status = "正在检查登录状态"
     @Published var notice = ""
     @Published var signedIn = false
@@ -152,8 +291,12 @@ final class Workspace: ObservableObject {
         models.first { $0.id == selectedModel }
     }
 
-    var selectedEffort: String {
-        guard !project.effort.isEmpty, let model = selectedModelInfo else { return project.effort }
+    var selectedEffort: String { effort(for: project) }
+
+    fileprivate func effort(for project: Project) -> String {
+        let modelID = project.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !project.effort.isEmpty,
+              let model = models.first(where: { $0.id == (modelID.isEmpty ? defaultModel : modelID) }) else { return project.effort }
         return model.reasoningOptions.contains(where: { $0.id == project.effort })
             ? project.effort : model.defaultReasoningEffort
     }
@@ -220,12 +363,21 @@ final class Workspace: ObservableObject {
     private let disk = DispatchQueue(label: "chatgptview.projects", qos: .utility)
     private var saveJob: DispatchWorkItem?
     private var loadFailed = false
-    private var session: ConversationSession?
-    // Hold unsent input rather than prompts built with a previous permission policy.
-    private var queue: [(id: UUID, draft: String, attachments: [String])] = []
-    @Published private(set) var activeAccess: Access?
+    private var conversations: [UUID: Conversation] = [:]
+    private var conversation: Conversation {
+        if let existing = conversations[chat.id] { return existing }
+        let value = Conversation(workspace: self, projectID: project.id, chatID: chat.id)
+        conversations[chat.id] = value
+        return value
+    }
+    var activeAccess: Access? { conversations[chat.id]?.activeAccess }
     var permissionPending: Bool { activeAccess.map { $0 != project.access } ?? false }
     var canSteer: Bool { running && !permissionPending && !project.usesExec }
+    var anyRunning: Bool { conversations.values.contains { $0.running } }
+    func isRunning(project id: UUID) -> Bool {
+        conversations.values.contains { $0.projectID == id && $0.running }
+    }
+    func isRunning(chat id: UUID) -> Bool { conversations[id]?.running == true }
 
     func changeAccess(_ access: Access) {
         project.access = access
@@ -275,7 +427,7 @@ final class Workspace: ObservableObject {
         }
     }
 
-    private func scheduleSave() {
+    fileprivate func scheduleSave() {
         saveJob?.cancel()
         let job = DispatchWorkItem { [weak self] in self?.save() }
         saveJob = job
@@ -302,7 +454,8 @@ final class Workspace: ObservableObject {
     }
 
     func select(_ index: Int, chat: Int = 0) {
-        guard !busy else { return }
+        guard library.projects.indices.contains(index),
+              library.projects[index].chats.indices.contains(chat) else { return }
         var next = library
         next.projectIndex = index
         next.chatIndex = chat
@@ -321,6 +474,7 @@ final class Workspace: ObservableObject {
     }
 
     func remove(project removingProject: Bool) {
+        guard removingProject ? !isRunning(project: project.id) : !running else { return }
         let alert = NSAlert()
         alert.messageText = removingProject ? "移除项目及本地对话记录？" : "移除此对话的本地记录？"
         alert.informativeText = "关联的文件夹和 Codex 会话将保留。"
@@ -329,10 +483,12 @@ final class Workspace: ObservableObject {
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         var next = library
         if removingProject {
+            for chat in project.chats { conversations.removeValue(forKey: chat.id) }
             next.projects.remove(at: next.projectIndex)
             if next.projects.isEmpty { next = Library() }
             next.projectIndex = 0
         } else {
+            conversations.removeValue(forKey: chat.id)
             next.projects[next.projectIndex].chats.remove(at: next.chatIndex)
             if next.projects[next.projectIndex].chats.isEmpty { next.projects[next.projectIndex].chats = [Chat()] }
         }
@@ -342,9 +498,9 @@ final class Workspace: ObservableObject {
     }
 
     func removeChat(project projectIndex: Int, chat chatIndex: Int) {
-        guard !busy,
-              library.projects.indices.contains(projectIndex),
-              library.projects[projectIndex].chats.indices.contains(chatIndex) else { return }
+        guard library.projects.indices.contains(projectIndex),
+              library.projects[projectIndex].chats.indices.contains(chatIndex),
+              !isRunning(chat: library.projects[projectIndex].chats[chatIndex].id) else { return }
         let chat = library.projects[projectIndex].chats[chatIndex]
         let alert = NSAlert()
         alert.messageText = "删除对话？"
@@ -354,6 +510,7 @@ final class Workspace: ObservableObject {
         guard alert.runModal() == .alertSecondButtonReturn else { return }
 
         var next = library
+        conversations.removeValue(forKey: chat.id)
         next.projects[projectIndex].chats.remove(at: chatIndex)
         if next.projects[projectIndex].chats.isEmpty {
             next.projects[projectIndex].chats = [Chat()]
@@ -386,104 +543,25 @@ final class Workspace: ObservableObject {
         save()
     }
 
-    var running: Bool { session != nil }
+    var running: Bool { conversations[chat.id]?.running == true }
 
-    var workingDirectory: URL {
+    var workingDirectory: URL { directory(for: project) }
+
+    fileprivate func directory(for project: Project) -> URL {
         if let path = project.folders.first { return URL(fileURLWithPath: path, isDirectory: true) }
         return root.appendingPathComponent(project.id.uuidString, isDirectory: true)
     }
 
-    func send(queued: Bool = false) {
-        guard !busy || running, !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard signedIn else { return }
-        let directory = workingDirectory
-        do {
-            if project.folders.isEmpty { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
-            for path in project.folders + chat.attachments where !FileManager.default.isReadableFile(atPath: path) {
-                notice = "无法访问 \(path)，请重新选择。"
-                return
-            }
-        } catch { notice = error.localizedDescription; return }
-        guard session?.stopping != true else { return }
-        let entry = Entry(role: "你", text: ([chat.draft] + chat.attachments.map { "📎 " + $0 }).joined(separator: "\n"), delivery: "排队中")
-        chat.entries.append(entry)
-        let input = (id: entry.id, draft: chat.draft, attachments: chat.attachments)
-        chat.draft = ""
-        chat.attachments = []
-        if let active = session, canSteer, !queued {
-            var message = chat
-            message.draft = input.draft
-            message.attachments = input.attachments
-            active.submit(entry.id, chat: message, queued: false)
-        } else {
-            queue.append(input)
-            startQueuedTurn()
-        }
-        save()
+    func send(queued: Bool = false) { conversation.send(queued: queued) }
+    func cancelQueued(_ id: UUID) { conversation.cancelQueued(id) }
+    func ask(_ params: Object, id: AnyHashable, reply: @escaping (Object) -> Void) {
+        conversation.ask(params, id: id, reply: reply)
     }
-
-    private func startQueuedTurn() {
-        guard session == nil, !queue.isEmpty else { return }
-        let next: ConversationSession
-        if project.usesExec {
-            next = CLIExecution(workspace: self, directory: workingDirectory)
-        } else {
-            let interactive = InteractiveCLI(workspace: self, directory: workingDirectory)
-            do { try interactive.start() }
-            catch {
-                notice = error.localizedDescription
-                discardQueue()
-                busy = false
-                return
-            }
-            next = interactive
-        }
-        let input = queue.removeFirst()
-        var message = chat
-        message.draft = input.draft
-        message.attachments = input.attachments
-        session = next
-        activeAccess = project.access
-        busy = true
-        next.submit(input.id, chat: message, queued: false)
-    }
-
-    func requeue(_ messages: [(id: UUID, draft: String, attachments: [String])]) {
-        for message in messages { setDelivery(message.id, "排队中") }
-        queue.insert(contentsOf: messages, at: 0)
-    }
-
-    private func discardQueue() {
-        for input in queue { setDelivery(input.id, "未发送") }
-        queue.removeAll()
-    }
-
-    func setDelivery(_ id: UUID, _ value: String?) {
-        if let index = chat.entries.lastIndex(where: { $0.id == id }) {
-            chat.entries[index].delivery = value
-        }
-    }
-
-    func cancelQueued(_ id: UUID) {
-        if let index = queue.firstIndex(where: { $0.id == id }) {
-            queue.remove(at: index)
-            setDelivery(id, "已取消")
-        } else { session?.cancelQueued(id) }
-    }
-
-    func finished(_ sender: ConversationSession, success: Bool) {
-        guard session === sender else { return }
-        clearQuestions()
-        session = nil
-        activeAccess = nil
-        if !success || sender.stopping { discardQueue() }
-        if queue.isEmpty { busy = false }
-        else { startQueuedTurn() }
-        save()
-    }
+    func answer(_ item: CLIQuestion, text: String?) { conversation.answer(item, text: text) }
+    func clearQuestions(_ id: AnyHashable? = nil) { conversation.clearQuestions(id) }
 
     func checkLogin() {
-        guard !busy else { return }
+        guard !loginBusy && !anyRunning else { return }
         status = "正在检查登录状态"
         launch(["login", "status"], cwd: root) { [weak self] code, detail in
             guard let self = self else { return }
@@ -498,7 +576,7 @@ final class Workspace: ObservableObject {
     }
 
     func login(apiKey: String? = nil) {
-        guard !busy else { return }
+        guard !loginBusy && !anyRunning else { return }
         if let key = apiKey, key.isEmpty || key.contains(where: { $0.isWhitespace }) {
             notice = "请输入有效的 API Key。"
             return
@@ -516,13 +594,18 @@ final class Workspace: ObservableObject {
     func cancelLogin() {
         cancelled = true
         if let task = task, task.isRunning { task.terminate() }
-        busy = false
+        loginBusy = false
     }
 
     func stop() {
-        session?.stop()
+        conversations[chat.id]?.stop()
         cancelled = true
         if let task = task, task.isRunning { task.terminate() }
+    }
+
+    func stopAll() {
+        for conversation in conversations.values { conversation.stop() }
+        cancelLogin()
     }
 
     private func launch(_ args: [String], cwd: URL, secret: String? = nil, finish: @escaping (Int32, String) -> Void) {
@@ -536,7 +619,7 @@ final class Workspace: ObservableObject {
         do { try process.run() }
         catch { notice = error.localizedDescription; status = "启动失败"; return }
         task = process
-        busy = true
+        loginBusy = true
         cancelled = false
         DispatchQueue.global().async {
             defer { try? input.fileHandleForWriting.close() }
@@ -550,7 +633,7 @@ final class Workspace: ObservableObject {
             let detail = String(decoding: data.suffix(2000), as: UTF8.self)
             DispatchQueue.main.async {
                 self.task = nil
-                self.busy = false
+                self.loginBusy = false
                 finish(process.terminationStatus, detail)
             }
         }

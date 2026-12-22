@@ -133,12 +133,111 @@ private struct ScrollTracker: NSViewRepresentable {
     func updateNSView(_ view: Probe, context: Context) { view.follow = $follow }
 }
 
+@available(macOS 12, *)
+enum MarkdownReply {
+    static func render(_ source: String) -> NSAttributedString? {
+        guard let markdown = try? AttributedString(markdown: source, options: .init(
+            interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)) else { return nil }
+        let result = NSMutableAttributedString(string: "")
+        var previousBlock: Int?
+        var tables: [Int: NSTextTable] = [:]
+        for run in markdown.runs {
+            let components = run.presentationIntent?.components ?? []
+            let block = components.first?.identity
+            let newBlock = block != previousBlock
+            if newBlock && result.length > 0 { result.append(NSAttributedString(string: "\n")) }
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = ChatTypography.spacing
+            paragraph.paragraphSpacing = 8
+            var font = ChatTypography.font
+            var color = ChatTypography.color
+            var prefix = ""
+            var ordered = false
+            var code = false
+            var traits: NSFontTraitMask = []
+            for component in components.reversed() {
+                switch component.kind {
+                case .header(let level):
+                    font = .boldSystemFont(ofSize: ChatTypography.size + CGFloat(max(1, 7 - level)) * 2)
+                    paragraph.paragraphSpacingBefore = 8
+                case .orderedList: ordered = true
+                case .unorderedList: ordered = false
+                case .listItem(let ordinal):
+                    prefix += ordered ? "\(ordinal). " : "• "
+                    paragraph.headIndent += 20
+                    paragraph.firstLineHeadIndent = max(0, paragraph.headIndent - 20)
+                case .blockQuote:
+                    paragraph.headIndent += 16
+                    paragraph.firstLineHeadIndent += 16
+                    color = .secondaryLabelColor
+                case .codeBlock:
+                    code = true
+                    font = .monospacedSystemFont(ofSize: ChatTypography.size, weight: .regular)
+                    paragraph.headIndent = 8
+                    paragraph.firstLineHeadIndent = 8
+                case .table(let columns):
+                    if tables[component.identity] == nil {
+                        let table = NSTextTable()
+                        table.numberOfColumns = columns.count
+                        tables[component.identity] = table
+                    }
+                case .tableHeaderRow: traits.insert(.boldFontMask)
+                default: break
+                }
+            }
+            var row = 0
+            for component in components {
+                if case .tableRow(let index) = component.kind { row = index }
+            }
+            for component in components {
+                if case .tableCell(let column) = component.kind,
+                   let tableID = components.first(where: { if case .table = $0.kind { return true }; return false })?.identity,
+                   let table = tables[tableID] {
+                    let cell = NSTextTableBlock(table: table, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
+                    cell.setWidth(5, type: .absoluteValueType, for: .padding)
+                    cell.setWidth(0.5, type: .absoluteValueType, for: .border)
+                    cell.setBorderColor(.separatorColor)
+                    paragraph.textBlocks = [cell]
+                    for parent in components {
+                        if case .table(let columns) = parent.kind, columns.indices.contains(column) {
+                            switch columns[column].alignment {
+                            case .center: paragraph.alignment = .center
+                            case .right: paragraph.alignment = .right
+                            default: paragraph.alignment = .left
+                            }
+                        }
+                    }
+                }
+            }
+            let inline = run.inlinePresentationIntent ?? []
+            if inline.contains(.stronglyEmphasized) { traits.insert(.boldFontMask) }
+            if inline.contains(.emphasized) { traits.insert(.italicFontMask) }
+            if inline.contains(.code) { font = .monospacedSystemFont(ofSize: ChatTypography.size, weight: .regular) }
+            font = NSFontManager.shared.convert(font, toHaveTrait: traits)
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: font, .foregroundColor: color, .paragraphStyle: paragraph
+            ]
+            if code || inline.contains(.code) { attributes[.backgroundColor] = NSColor.quaternaryLabelColor }
+            if inline.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let link = run.link {
+                attributes[.link] = link
+                attributes[.foregroundColor] = NSColor.linkColor
+            }
+            let text = (newBlock ? prefix : "") + String(markdown[run.range].characters)
+            result.append(NSAttributedString(string: text, attributes: attributes))
+            previousBlock = block
+        }
+        return result
+    }
+}
+
 // TextKit retains glyph layout when the same reply scrolls through the viewport.
 struct LongReply: NSViewRepresentable {
     let text: String
     let width: CGFloat
 
     final class ReplyView: NSTextView {
+        var source: String?
         var measuredHeight: CGFloat = 1
         override var intrinsicContentSize: NSSize {
             NSSize(width: NSView.noIntrinsicMetric, height: measuredHeight)
@@ -150,7 +249,7 @@ struct LongReply: NSViewRepresentable {
         let view = ReplyView(frame: .zero)
         view.isEditable = false
         view.isSelectable = true
-        view.isRichText = false
+        view.isRichText = true
         view.drawsBackground = false
         view.isVerticallyResizable = false
         view.textContainer?.widthTracksTextView = false
@@ -161,13 +260,19 @@ struct LongReply: NSViewRepresentable {
 
     func updateNSView(_ view: ReplyView, context: Context) {
         guard let container = view.textContainer, let layout = view.layoutManager else { return }
-        if view.string != text {
+        if view.source != text {
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = ChatTypography.spacing
-            view.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: [
+            let plain = NSAttributedString(string: text, attributes: [
                 .font: ChatTypography.font, .foregroundColor: ChatTypography.color,
                 .paragraphStyle: paragraph
-            ]))
+            ])
+            if #available(macOS 12, *) {
+                view.textStorage?.setAttributedString(MarkdownReply.render(text) ?? plain)
+            } else {
+                view.textStorage?.setAttributedString(plain)
+            }
+            view.source = text
         }
         container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
         layout.ensureLayout(for: container)
