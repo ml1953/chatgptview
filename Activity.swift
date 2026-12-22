@@ -109,7 +109,6 @@ private struct ActivityStep: View {
                     NSPasteboard.general.setString(step.text, forType: .string)
                 }) { CompatibleSymbol("doc.on.doc") }.compatibleHelp("复制详情")
             }.buttonStyle(PlainButtonStyle()).font(.caption)
-            if step.role == "文件变更" { FileActions(entry: step) }
             if #available(macOS 12, *) {
                 Text(verbatim: display).textSelection(.enabled).lineLimit(showOutput ? nil : 3)
             } else {

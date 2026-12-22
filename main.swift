@@ -961,7 +961,6 @@ struct Message: View, Equatable {
             } else if entry.role == "Codex" {
                 LongReply(directory: entry.workingDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) },
                           fallback: fallbackDirectory, text: entry.text, width: width).frame(width: width).fixedSize(horizontal: false, vertical: true)
-                FileActions(entry: entry)
                 copyButton
             } else {
                 HStack {
