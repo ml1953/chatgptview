@@ -956,6 +956,7 @@ struct Message: View, Equatable {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let updates = UpdateChecker()
     let store: Workspace = {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let current = support.appendingPathComponent("ChatGptView")
@@ -979,6 +980,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = menu
         let appMenu = NSMenu()
         menu.addItem(withTitle: "ChatGptView", action: nil, keyEquivalent: "").submenu = appMenu
+        appMenu.addItem(withTitle: "检查更新…", action: #selector(UpdateChecker.checkNow), keyEquivalent: "").target = updates
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "退出 ChatGptView", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let edit = NSMenu(title: "编辑")
         menu.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
@@ -989,6 +992,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         store.checkLogin()
+        updates.check()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) { store.stop(); store.flush() }

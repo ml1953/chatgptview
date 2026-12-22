@@ -21,7 +21,7 @@ cat > "$bundle/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-swiftc -O -module-cache-path "$TMPDIR/ChatGptViewModules" -target x86_64-apple-macosx10.15 main.swift Workspace.swift Session.swift Questions.swift CLIExecution.swift Composer.swift Activity.swift Transcript.swift FileActions.swift -o "$bundle/MacOS/ChatGptView"
+swiftc -O -module-cache-path "$TMPDIR/ChatGptViewModules" -target x86_64-apple-macosx10.15 main.swift Workspace.swift Session.swift Questions.swift CLIExecution.swift Composer.swift Activity.swift Transcript.swift FileActions.swift Updates.swift -o "$bundle/MacOS/ChatGptView"
 codesign --force --sign - ChatGptView.app
 
 if [[ "${1:-}" == "--dmg" ]]; then

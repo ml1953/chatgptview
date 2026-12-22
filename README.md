@@ -3,6 +3,12 @@
 macOS 原生对话界面，支持macOS 10以上。因原生chatgpt app 目前最低支持macOS 14，该软件为替代版本。需要本机安装 Codex CLI 并登录（可以通过chatgpt官方、apikey、ccswitch等 codex cli支持的方式）。项目中不打包固定版本的 Codex。升级 CLI 后，新会话会启动本机的可执行文件。
 下载ChatGptView.dmg进行安装即可。
 
+## 检查更新
+
+启动时自动检查 GitHub 最新正式版，成功检查后 24 小时内跳过自动检查。随时可从「ChatGptView → 检查更新…」手动检查。发现新版时可用浏览器下载，待任务完成后退出应用，打开 DMG，将新版拖入「应用程序」并替换旧版。
+
+发布时先将 build.sh 中的 CFBundleShortVersionString 改为目标版本（例如 2.0），再运行 `bash build.sh --dmg`。在 ml1953/chatgptview 创建同版本号的正式 Release，上传 ChatGptView.dmg 并设为 Latest。标签支持数字点分版本和可选的 v 前缀。安装包名称不匹配时，应用提供发布页入口。
+
 ## 执行方式
 
 - 只读、项目内自动、完全访问使用 `codex exec --json`，续聊使用同一会话 ID 的 `exec resume`。执行期间发送的消息会排队。
