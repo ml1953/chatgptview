@@ -173,7 +173,8 @@ final class InteractiveCLI: ConversationSession {
     }
 
     func submit(_ id: UUID, chat: Chat, queued: Bool) {
-        var items: [Object] = [["type": "text", "text": Engine.prompt(project: project, chat: chat)]]
+        var items: [Object] = [["type": "text", "text": Engine.prompt(
+            project: project, chat: chat, directory: directory)]]
         for path in chat.attachments where Engine.isImage(path) {
             items.append(["type": "localImage", "path": path])
         }

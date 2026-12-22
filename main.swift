@@ -374,6 +374,10 @@ struct Desk: View {
                                 running: store.isRunning(project: project.id)) {
                                 store.select(index); query = ""
                             }
+                            .contextMenu {
+                                Button("删除项目…") { store.removeProject(project.id) }
+                                    .disabled(store.isRunning(project: project.id))
+                            }
                         }
                     }
                     Text("最近").font(.system(size: 11, weight: .medium)).foregroundColor(.secondary)
@@ -494,8 +498,9 @@ struct Desk: View {
             }
 
             HStack {
-                Button("移除项目") { settings = false; store.remove(project: true) }.foregroundColor(.red)
-                Button("移除当前对话") { settings = false; store.remove(project: false) }.foregroundColor(.secondary)
+                Button("删除项目…") { settings = false; store.removeProject(store.project.id) }
+                    .foregroundColor(.red).disabled(store.isRunning(project: store.project.id))
+                Button("移除当前对话") { settings = false; store.removeChat(project: store.library.projectIndex, chat: store.library.chatIndex) }.foregroundColor(.secondary)
                 Spacer()
                 Text("更改会自动保存").font(.system(size: 11)).foregroundColor(.secondary)
             }.padding(.top, 12)
@@ -920,6 +925,7 @@ private struct SelectionRow: View {
 }
 
 struct Message: View, Equatable {
+    let fallbackDirectory: URL
     static func == (lhs: Message, rhs: Message) -> Bool { lhs.width == rhs.width && lhs.entry == rhs.entry }
     let entry: Entry
     let width: CGFloat
@@ -953,7 +959,8 @@ struct Message: View, Equatable {
                     copyButton
                 }.font(.caption)
             } else if entry.role == "Codex" {
-                LongReply(text: entry.text, width: width).frame(width: width).fixedSize(horizontal: false, vertical: true)
+                LongReply(directory: entry.workingDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) },
+                          fallback: fallbackDirectory, text: entry.text, width: width).frame(width: width).fixedSize(horizontal: false, vertical: true)
                 FileActions(entry: entry)
                 copyButton
             } else {

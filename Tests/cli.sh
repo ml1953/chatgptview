@@ -32,6 +32,10 @@ else
     [[ "$1" = exec && "$2" = --json ]] || exit 6
     text=$(cat)
     [[ "$text" == *"expect $5"* ]] || exit 7
+    if [[ "$text" != *"expect read-only"* ]]; then
+        [[ "$text" == *"最终交付物默认保存在项目文件夹："* ]] || exit 13
+        [[ "$text" == *"临时文件、下载依赖和缓存放在临时目录或应用数据目录。"* ]] || exit 14
+    fi
     if [[ "$text" == *slow* ]]; then sleep 1; fi
     if [[ "$text" == *followup* ]]; then
         [[ "$*" == *"resume mock"* ]] || exit 8

@@ -46,6 +46,12 @@ if #available(macOS 12, *) {
     let title = (output.string as NSString).range(of: "先告诉我你的情况")
     let font = output.attribute(.font, at: title.location, effectiveRange: nil) as! NSFont
     precondition(font.pointSize > ChatTypography.size)
+    let directory = URL(fileURLWithPath: "/tmp/音乐 project", isDirectory: true)
+    for file in ["Qixuan-demo.mp3", "试唱.command", "试唱说明.txt"] {
+        let rendered = MarkdownReply.render("[打开](./" + file + ")", directory: directory)!
+        let url = rendered.attribute(.link, at: 0, effectiveRange: nil) as! URL
+        precondition(url.isFileURL && url.path == directory.appendingPathComponent(file).path)
+    }
     print("Markdown checks passed")
 }
 SWIFT

@@ -74,7 +74,7 @@ struct Transcript: View, Equatable {
             if row.first.isActivity {
                 Activity(row: row, active: running && row.steps.last?.id == entries.last?.id).equatable()
             } else {
-                Message(entry: row.first, width: width) { store.cancelQueued(row.id) }.equatable()
+                Message(fallbackDirectory: store.projectDataDirectory, entry: row.first, width: width) { store.cancelQueued(row.id) }.equatable()
             }
         }
         Color.clear.frame(height: 2).id("end")
@@ -135,9 +135,29 @@ private struct ScrollTracker: NSViewRepresentable {
 
 @available(macOS 12, *)
 enum MarkdownReply {
-    static func render(_ source: String) -> NSAttributedString? {
-        guard let markdown = try? AttributedString(markdown: source, options: .init(
-            interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)) else { return nil }
+    private static let destinations = try! NSRegularExpression(pattern: #"\]\((<[^>\n]+>|[^()\s]+)\)"#)
+
+    static func render(_ source: String, directory: URL? = nil, fallback: URL? = nil) -> NSAttributedString? {
+        let prepared = NSMutableString(string: source)
+        if let directory = directory {
+            for match in destinations.matches(in: source, range: NSRange(location: 0, length: prepared.length)).reversed() {
+                let range = match.range(at: 1)
+                var path = prepared.substring(with: range)
+                if path.hasPrefix("<"), path.hasSuffix(">") { path = String(path.dropFirst().dropLast()) }
+                guard !path.hasPrefix("#"), !path.hasPrefix("//") else { continue }
+                if path.hasPrefix("sandbox:/") && !path.hasPrefix("sandbox://") { path = String(path.dropFirst(8)) }
+                else if path.range(of: #"^[a-zA-Z][a-zA-Z0-9+.-]*:"#, options: .regularExpression) != nil { continue }
+                path = path.removingPercentEncoding ?? path
+                var url = URL(fileURLWithPath: path, relativeTo: directory).standardizedFileURL
+                if !path.hasPrefix("/"), !FileManager.default.fileExists(atPath: url.path), let fallback = fallback {
+                    let candidate = fallback.appendingPathComponent(path).standardizedFileURL
+                    if FileManager.default.fileExists(atPath: candidate.path) { url = candidate }
+                }
+                prepared.replaceCharacters(in: range, with: url.absoluteString)
+            }
+        }
+        guard let markdown = try? AttributedString(markdown: prepared as String, options: .init(
+            interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible), baseURL: directory) else { return nil }
         let result = NSMutableAttributedString(string: "")
         var previousBlock: Int?
         var tables: [Int: NSTextTable] = [:]
@@ -220,7 +240,11 @@ enum MarkdownReply {
             if code || inline.contains(.code) { attributes[.backgroundColor] = NSColor.quaternaryLabelColor }
             if inline.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if let link = run.link {
-                attributes[.link] = link
+                if link.scheme == "sandbox", link.host == nil, link.path.hasPrefix("/") {
+                    attributes[.link] = URL(fileURLWithPath: link.path)
+                } else {
+                    attributes[.link] = link.absoluteURL
+                }
                 attributes[.foregroundColor] = NSColor.linkColor
             }
             let text = (newBlock ? prefix : "") + String(markdown[run.range].characters)
@@ -233,10 +257,13 @@ enum MarkdownReply {
 
 // TextKit retains glyph layout when the same reply scrolls through the viewport.
 struct LongReply: NSViewRepresentable {
+    let directory: URL?
+    let fallback: URL
     let text: String
     let width: CGFloat
 
     final class ReplyView: NSTextView {
+        var directory: URL?
         var source: String?
         var measuredHeight: CGFloat = 1
         override var intrinsicContentSize: NSSize {
@@ -260,7 +287,8 @@ struct LongReply: NSViewRepresentable {
 
     func updateNSView(_ view: ReplyView, context: Context) {
         guard let container = view.textContainer, let layout = view.layoutManager else { return }
-        if view.source != text {
+        if view.source != text || view.directory != directory {
+            view.directory = directory
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = ChatTypography.spacing
             let plain = NSAttributedString(string: text, attributes: [
@@ -268,7 +296,7 @@ struct LongReply: NSViewRepresentable {
                 .paragraphStyle: paragraph
             ])
             if #available(macOS 12, *) {
-                view.textStorage?.setAttributedString(MarkdownReply.render(text) ?? plain)
+                view.textStorage?.setAttributedString(MarkdownReply.render(text, directory: directory, fallback: fallback) ?? plain)
             } else {
                 view.textStorage?.setAttributedString(plain)
             }

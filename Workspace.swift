@@ -112,7 +112,7 @@ struct Engine {
         ["png", "jpg", "jpeg", "webp"].contains(URL(fileURLWithPath: path).pathExtension.lowercased())
     }
 
-    static func prompt(project: Project, chat: Chat) -> String {
+    static func prompt(project: Project, chat: Chat, directory: URL) -> String {
         var parts = [String]()
         if !project.instructions.isEmpty { parts.append(project.instructions) }
         if project.folders.count > 1 { parts.append("其他项目目录：\n" + project.folders.dropFirst().joined(separator: "\n")) }
@@ -120,6 +120,8 @@ struct Engine {
             parts.append("当前项目只读。如果任务需要写入文件，说明需要切换至按需审批，并指出能在只读状态下先完成的检查。")
         } else {
             parts.append("用户要求制作成品时，请检查项目素材和本机工具，实际生成文件，验证可用性并提供本地文件链接。工具缺失或失败时主动尝试其他可行方法。若仍有障碍，说明已尝试的方法和具体原因。用户只要求咨询或方案时遵循其要求。")
+            let destination = directory.path
+            parts.append("最终交付物默认保存在项目文件夹：\(destination)。用户明确指定其他位置时遵循其要求。临时文件、下载依赖和缓存放在临时目录或应用数据目录。写文件前检查是否已有同名文件，按用户意图更新或另存，避免误覆盖。目标目录无法写入时说明原因，按需申请权限。完成后确认文件实际存在并可用，再提供指向实际位置的链接。")
             if project.access.canRequestApproval {
                 parts.append("任务需要额外权限时，通过工具向用户申请。若沙盒阻止了必要的依赖下载或命令，请说明用途并申请一次授权，等待用户决定。优先使用项目或临时目录，避免修改系统环境。")
             }
@@ -473,26 +475,26 @@ final class Workspace: ObservableObject {
         select(library.projectIndex)
     }
 
-    func remove(project removingProject: Bool) {
-        guard removingProject ? !isRunning(project: project.id) : !running else { return }
+    func removeProject(_ id: UUID) {
+        guard let target = library.projects.first(where: { $0.id == id }), !isRunning(project: id) else { return }
         let alert = NSAlert()
-        alert.messageText = removingProject ? "移除项目及本地对话记录？" : "移除此对话的本地记录？"
-        alert.informativeText = "关联的文件夹和 Codex 会话将保留。"
+        alert.messageText = "删除项目“\(target.name)”？"
+        alert.informativeText = "将删除此项目及其本地对话记录。关联文件夹、生成的文件和 Codex 会话将保留。"
         alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "移除")
-        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        alert.addButton(withTitle: "删除项目")
+        guard alert.runModal() == .alertSecondButtonReturn,
+              let index = library.projects.firstIndex(where: { $0.id == id }), !isRunning(project: id) else { return }
         var next = library
-        if removingProject {
-            for chat in project.chats { conversations.removeValue(forKey: chat.id) }
-            next.projects.remove(at: next.projectIndex)
-            if next.projects.isEmpty { next = Library() }
-            next.projectIndex = 0
-        } else {
-            conversations.removeValue(forKey: chat.id)
-            next.projects[next.projectIndex].chats.remove(at: next.chatIndex)
-            if next.projects[next.projectIndex].chats.isEmpty { next.projects[next.projectIndex].chats = [Chat()] }
+        for chat in next.projects[index].chats { conversations.removeValue(forKey: chat.id) }
+        next.projects.remove(at: index)
+        if next.projects.isEmpty {
+            next = Library()
+        } else if next.projectIndex == index {
+            next.projectIndex = min(index, next.projects.count - 1)
+            next.chatIndex = 0
+        } else if index < next.projectIndex {
+            next.projectIndex -= 1
         }
-        next.chatIndex = 0
         library = next
         save()
     }
@@ -545,6 +547,7 @@ final class Workspace: ObservableObject {
 
     var running: Bool { conversations[chat.id]?.running == true }
 
+    var projectDataDirectory: URL { root.appendingPathComponent(project.id.uuidString, isDirectory: true) }
     var workingDirectory: URL { directory(for: project) }
 
     fileprivate func directory(for project: Project) -> URL {

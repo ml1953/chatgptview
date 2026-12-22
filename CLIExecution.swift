@@ -30,7 +30,9 @@ final class CLIExecution: ConversationSession {
     }
 
     func submit(_ id: UUID, chat: Chat, queued: Bool) {
-        run(id: id, prompt: Engine.prompt(project: project, chat: chat), images: chat.attachments.filter(Engine.isImage))
+        run(id: id, prompt: Engine.prompt(project: project, chat: chat,
+                                          directory: directory),
+            images: chat.attachments.filter(Engine.isImage))
     }
 
     func cancelQueued(_ id: UUID) {} // Workspace owns the queue.
