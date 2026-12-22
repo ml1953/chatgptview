@@ -40,8 +40,13 @@ enum LocalFiles {
                 guard let file = URL(string: value), file.isFileURL else { return nil }
                 url = file
             } else {
-                if !changes && (value.contains("://") || value.hasPrefix("sandbox:")) { return nil }
-                let local = (value as NSString).expandingTildeInPath
+                var path = value
+                if !changes && path.hasPrefix("sandbox:") {
+                    path = String(path.dropFirst("sandbox:".count))
+                    guard path.hasPrefix("/"), !path.hasPrefix("//") else { return nil }
+                }
+                if !changes && path.contains("://") { return nil }
+                let local = (path as NSString).expandingTildeInPath
                 url = URL(fileURLWithPath: local, isDirectory: false, relativeTo: directory).absoluteURL
             }
             guard seen.insert(url.path).inserted, isFile(url) else { return nil }
