@@ -143,7 +143,13 @@ enum MarkdownReply {
             for match in destinations.matches(in: source, range: NSRange(location: 0, length: prepared.length)).reversed() {
                 let range = match.range(at: 1)
                 var path = prepared.substring(with: range)
-                if path.hasPrefix("<"), path.hasSuffix(">") { path = String(path.dropFirst().dropLast()) }
+                if path.hasPrefix("<") {
+                    path.removeFirst()
+                    if path.hasSuffix(">") { path.removeLast() }
+                }
+                if !path.contains("://"), let line = path.range(of: #"#L[0-9]+(?:-L[0-9]+)?$"#, options: .regularExpression) {
+                    path.removeSubrange(line)
+                }
                 guard !path.hasPrefix("#"), !path.hasPrefix("//") else { continue }
                 if path.hasPrefix("sandbox:/") && !path.hasPrefix("sandbox://") { path = String(path.dropFirst(8)) }
                 else if path.range(of: #"^[a-zA-Z][a-zA-Z0-9+.-]*:"#, options: .regularExpression) != nil { continue }

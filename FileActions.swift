@@ -25,7 +25,13 @@ enum LocalFiles {
                 for i in 1..<match.numberOfRanges where match.range(at: i).location != NSNotFound {
                     var value = source.substring(with: match.range(at: i))
                     if i == 1 {
-                        if value.hasPrefix("<"), value.hasSuffix(">") { value = String(value.dropFirst().dropLast()) }
+                        if value.hasPrefix("<") {
+                            value.removeFirst()
+                            if value.hasSuffix(">") { value.removeLast() }
+                        }
+                        if !value.contains("://"), let line = value.range(of: #"#L[0-9]+(?:-L[0-9]+)?$"#, options: .regularExpression) {
+                            value.removeSubrange(line)
+                        }
                         if !value.hasPrefix("file:") { value = value.removingPercentEncoding ?? value }
                     }
                     candidates.append(value)

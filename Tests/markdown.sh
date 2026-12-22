@@ -52,6 +52,12 @@ if #available(macOS 12, *) {
         let url = rendered.attribute(.link, at: 0, effectiveRange: nil) as! URL
         precondition(url.isFileURL && url.path == directory.appendingPathComponent(file).path)
     }
+    for (source, file) in [("[查看配置](</tmp/机器狗/application.yml#L113>)", "application.yml"),
+                           ("[查看源码](</tmp/机器狗/RobotRechargeCoordinator.java)", "RobotRechargeCoordinator.java")] {
+        let rendered = MarkdownReply.render(source, directory: directory)!
+        let target = rendered.attribute(.link, at: 0, effectiveRange: nil) as? URL
+        precondition(target?.path == "/tmp/机器狗/" + file)
+    }
     print("Markdown checks passed")
 }
 SWIFT
