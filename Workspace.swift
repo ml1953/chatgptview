@@ -39,7 +39,7 @@ struct Project: Codable, Identifiable {
     var serviceTier: String?
     var access = Access.ask
     // Explicit read-only networking also needs the CLI's per-turn sandbox policy.
-    var usesExec: Bool { access != .ask && !(access == .readOnly && network) }
+    var usesExec: Bool { !access.canRequestApproval && !(access == .readOnly && network) }
     var network = false
     var chats = [Chat()]
 }
@@ -120,7 +120,7 @@ struct Engine {
             parts.append("当前项目只读。如果任务需要写入文件，说明需要切换至按需审批，并指出能在只读状态下先完成的检查。")
         } else {
             parts.append("用户要求制作成品时，请检查项目素材和本机工具，实际生成文件，验证可用性并提供本地文件链接。工具缺失或失败时主动尝试其他可行方法。若仍有障碍，说明已尝试的方法和具体原因。用户只要求咨询或方案时遵循其要求。")
-            if project.access == .ask {
+            if project.access.canRequestApproval {
                 parts.append("任务需要额外权限时，通过工具向用户申请。若沙盒阻止了必要的依赖下载或命令，请说明用途并申请一次授权，等待用户决定。优先使用项目或临时目录，避免修改系统环境。")
             }
         }
@@ -162,7 +162,7 @@ final class Conversation {
     var busy: Bool { workspace.loginBusy || running }
     var running: Bool { session != nil }
     var permissionPending: Bool { activeAccess.map { $0 != project.access } ?? false }
-    var canSteer: Bool { running && !permissionPending && !project.usesExec }
+    var canSteer: Bool { running && !permissionPending && project.access != .auto && !project.usesExec }
     private var session: ConversationSession? {
         willSet { workspace.objectWillChange.send() }
     }
@@ -372,7 +372,7 @@ final class Workspace: ObservableObject {
     }
     var activeAccess: Access? { conversations[chat.id]?.activeAccess }
     var permissionPending: Bool { activeAccess.map { $0 != project.access } ?? false }
-    var canSteer: Bool { running && !permissionPending && !project.usesExec }
+    var canSteer: Bool { running && !permissionPending && project.access != .auto && !project.usesExec }
     var anyRunning: Bool { conversations.values.contains { $0.running } }
     func isRunning(project id: UUID) -> Bool {
         conversations.values.contains { $0.projectID == id && $0.running }

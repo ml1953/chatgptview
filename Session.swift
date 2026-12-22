@@ -8,6 +8,8 @@ enum Access: String, Codable, CaseIterable {
     case auto = "项目内自动"
     case full = "完全访问"
 
+    var canRequestApproval: Bool { self == .auto || self == .ask }
+
     var sandbox: String {
         switch self {
         case .readOnly: return "read-only"
@@ -20,7 +22,7 @@ enum Access: String, Codable, CaseIterable {
         switch self {
         case .readOnly: return "允许读取和运行只读命令，禁止写入。"
         case .ask: return "可在项目内制作文件。需要额外权限时会询问你。"
-        case .auto: return "通过 codex exec 在项目内执行，不申请额外权限。运行期间新消息排队。"
+        case .auto: return "项目内操作自动执行，需要额外权限时弹窗询问。运行期间新消息排队。"
         case .full: return "命令可访问当前用户的文件和网络，无需审批。"
         }
     }
@@ -153,7 +155,7 @@ final class InteractiveCLI: ConversationSession {
     private func openThread() {
         server.send(["method": "initialized"])
         var params: Object = ["cwd": directory.path, "sandbox": project.access.sandbox,
-                              "approvalPolicy": project.access == .ask ? "on-request" : "never",
+                              "approvalPolicy": project.access.canRequestApproval ? "on-request" : "never",
                               "approvalsReviewer": "user"]
         if let id = previousThread { params["threadId"] = id }
         if !model.isEmpty { params["model"] = model }
@@ -214,7 +216,7 @@ final class InteractiveCLI: ConversationSession {
             if !effort.isEmpty { params["effort"] = effort }
             if let tier = project.serviceTier { params["serviceTier"] = tier }
             params["cwd"] = directory.path
-            params["approvalPolicy"] = project.access == .ask ? "on-request" : "never"
+            params["approvalPolicy"] = project.access.canRequestApproval ? "on-request" : "never"
             params["sandboxPolicy"] = project.access.policy(project)
         }
         server.send(["id": requestID, "method": steering ? "turn/steer" : "turn/start", "params": params])
@@ -259,9 +261,9 @@ final class InteractiveCLI: ConversationSession {
             server.send(["id": id, "error": ["code": -32601, "message": "Unsupported request"]]); return
         }
         var allowed = false
-        if project.access == .ask && !stopping {
+        if project.access.canRequestApproval && !stopping {
             let alert = NSAlert()
-            alert.messageText = "允许此次额外权限请求？"
+            alert.messageText = "允许“\(project.name)”此次额外权限请求？"
             let changes = pendingChanges[params["itemId"] as? String ?? ""]
             var details = ["reason","cwd","command","grantRoot"].compactMap { params[$0] as? String }
             for field in ["networkApprovalContext", "additionalPermissions"] {

@@ -20,9 +20,11 @@ if [[ "$1" = app-server ]]; then
     read -r line
     [[ "$line" = *turn*start* && "$line" = *on-request* ]] || exit 5
     echo '{"id":11,"result":{"turn":{"id":"turn"}}}'
+    if [[ "$line" != *auto-test* ]]; then
     echo '{"id":88,"method":"item/tool/requestUserInput","params":{"questions":[{"id":"style","header":"风格","question":"画面风格","options":[{"label":"水墨","description":"淡彩"}]},{"id":"title","header":"片名","question":"片名"}]}}'
     read -r reply
     [[ "$reply" == *水墨* && "$reply" == *山河* && "$reply" == *88* ]] || exit 12
+    fi
     echo '{"method":"item/completed","params":{"item":{"id":"a","type":"agentMessage","text":"ok"}}}'
     echo '{"method":"turn/completed","params":{"turn":{"id":"turn","status":"completed"}}}'
     read -r line || exit 0
@@ -58,10 +60,10 @@ func pump() {
 for (mode, sandbox) in [(Access.readOnly,"read-only"), (.auto,"workspace-write"), (.full,"danger-full-access"), (.ask,"workspace-write")] {
     store.newChat()
     store.project.access = mode
-    store.chat.draft = "expect " + sandbox
+    store.chat.draft = (mode == .auto ? "auto-test " : "") + "expect " + sandbox
     store.send()
     if mode != .ask {
-        store.chat.draft = "followup expect " + sandbox
+        store.chat.draft = (mode == .auto ? "auto-test " : "") + "followup expect " + sandbox
         store.send(queued:true)
     }
     let deadline = Date().addingTimeInterval(10)
@@ -117,6 +119,8 @@ store.create("并发执行项目")
 let projectB = store.project.id
 let chatB = store.chat.id
 store.changeAccess(.auto)
+store.project.instructions = "auto-test"
+precondition(!store.project.usesExec && store.project.access.canRequestApproval)
 store.chat.draft = "expect workspace-write"
 store.send()
 store.chat.draft = "followup expect workspace-write"
