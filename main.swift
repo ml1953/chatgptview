@@ -960,11 +960,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let store: Workspace = {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let current = support.appendingPathComponent("ChatGptView")
-        // Preserve absolute paths in existing conversations and attachments.
-        let legacy = support.appendingPathComponent("ChatDesk")
-        let useLegacy = !FileManager.default.fileExists(atPath: current.appendingPathComponent("projects.json").path)
-            && FileManager.default.fileExists(atPath: legacy.appendingPathComponent("projects.json").path)
-        return Workspace(root: useLegacy ? legacy : current)
+        return Workspace(root: current)
     }()
     var window: NSWindow!
     func applicationDidFinishLaunching(_ notification: Notification) {
