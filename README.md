@@ -1,6 +1,6 @@
 # ChatGptView
 
-macOS 原生对话界面，支持macOS 10以上。因原生chatgpt app 目前最低支持macOS 14，该软件为替代版本。需要本机安装 Codex CLI 并登录（可以通过chatgpt官方、apikey、ccswitch等 codex cli支持的方式）。项目中不打包固定版本的 Codex。升级 CLI 后，新会话会启动本机的可执行文件。
+macOS 原生对话界面，支持macOS 12以上。因原生chatgpt app 目前最低支持macOS 14，该软件为替代版本。需要本机安装 Codex CLI 并登录（可以通过chatgpt官方、apikey、ccswitch等 codex cli支持的方式）。项目中不打包固定版本的 Codex。升级 CLI 后，新会话会启动本机的可执行文件。
 下载ChatGptView.dmg进行安装即可。
 
 ## 执行方式
