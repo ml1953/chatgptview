@@ -5,7 +5,7 @@ macOS 原生对话界面，支持macOS 12以上。因原生chatgpt app 目前最
 
 ## 检查更新
 
-启动时自动检查 GitHub 最新正式版，成功检查后 24 小时内跳过自动检查。随时可从「ChatGptView → 检查更新…」手动检查。发现新版时可用浏览器下载，待任务完成后退出应用，打开 DMG，将新版拖入「应用程序」并替换旧版。
+每次启动时自动检查 GitHub 最新正式版，发现新版时弹窗提示。随时可从「ChatGptView → 检查更新…」手动检查，菜单项下方显示当前版本号。发现新版时可用浏览器下载，待任务完成后退出应用，打开 DMG，将新版拖入「应用程序」并替换旧版。
 
 发布时先将 build.sh 中的 CFBundleShortVersionString 改为目标版本（例如 2.0），再运行 `bash build.sh --dmg`。在 ml1953/chatgptview 创建同版本号的正式 Release，上传 ChatGptView.dmg 并设为 Latest。标签支持数字点分版本和可选的 v 前缀。安装包名称不匹配时，应用提供发布页入口。
 

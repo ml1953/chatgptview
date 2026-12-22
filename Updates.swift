@@ -34,15 +34,13 @@ struct GitHubRelease: Decodable {
 }
 
 final class UpdateChecker: NSObject {
-    private let lastCheck = "lastSuccessfulReleaseCheck"
+    let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     private var checking = false
     private var manual = false
 
     @objc func checkNow() { check(manually: true) }
 
     func check(manually: Bool = false) {
-        if !manually, let date = UserDefaults.standard.object(forKey: lastCheck) as? Date,
-           (0..<86400).contains(Date().timeIntervalSince(date)) { return }
         manual = manual || manually
         guard !checking else { return }
         checking = true
@@ -63,7 +61,7 @@ final class UpdateChecker: NSObject {
         checking = false
         manual = false
         let alert = NSAlert()
-        guard let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+        guard let current = currentVersion,
               let release = release, let newer = release.isNewer(than: current) else {
             guard showResult else { return }
             alert.messageText = "无法检查更新"
@@ -73,7 +71,6 @@ final class UpdateChecker: NSObject {
             if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(GitHubRelease.repository) }
             return
         }
-        UserDefaults.standard.set(Date(), forKey: lastCheck)
         guard newer else {
             guard showResult else { return }
             alert.messageText = "没有可用更新"

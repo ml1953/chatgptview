@@ -10,6 +10,7 @@ func check(_ tag: String, _ current: String, _ expected: Bool?) {
     precondition(release.isNewer(than: current) == expected)
     precondition(release.download == nil)
 }
+check("1.0", "0.9", true)
 check("1.0", "1.2", false)
 check("v2.0.0", "2.0", false)
 check("1.10", "1.9", true)

@@ -981,6 +981,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenu = NSMenu()
         menu.addItem(withTitle: "ChatGptView", action: nil, keyEquivalent: "").submenu = appMenu
         appMenu.addItem(withTitle: "检查更新…", action: #selector(UpdateChecker.checkNow), keyEquivalent: "").target = updates
+        appMenu.addItem(withTitle: "当前版本 \(updates.currentVersion ?? "未知")", action: nil, keyEquivalent: "").isEnabled = false
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "退出 ChatGptView", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let edit = NSMenu(title: "编辑")

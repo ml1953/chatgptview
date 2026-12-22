@@ -14,8 +14,8 @@ cat > "$bundle/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.chatgptview.mac</string>
 <key>CFBundleExecutable</key><string>ChatGptView</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>6</string>
-<key>CFBundleShortVersionString</key><string>1.2</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
 <key>LSMinimumSystemVersion</key><string>10.15</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict>
