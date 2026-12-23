@@ -14,14 +14,14 @@ cat > "$bundle/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.chatgptview.mac</string>
 <key>CFBundleExecutable</key><string>ChatGptView</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>CFBundleShortVersionString</key><string>1.2</string>
-<key>LSMinimumSystemVersion</key><string>10.15</string>
+<key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
 PLIST
-swiftc -O -module-cache-path "$TMPDIR/ChatGptViewModules" -target x86_64-apple-macosx10.15 main.swift Workspace.swift Session.swift Questions.swift CLIExecution.swift Composer.swift Activity.swift Transcript.swift FileActions.swift Updates.swift -o "$bundle/MacOS/ChatGptView"
+swiftc -O -module-cache-path "$TMPDIR/ChatGptViewModules" -target x86_64-apple-macosx12.0 main.swift Workspace.swift Session.swift Questions.swift CLIExecution.swift Composer.swift Activity.swift Transcript.swift FileActions.swift Updates.swift -o "$bundle/MacOS/ChatGptView"
 codesign --force --sign - ChatGptView.app
 
 if [[ "${1:-}" == "--dmg" ]]; then
