@@ -101,6 +101,7 @@ private struct ScrollTracker: NSViewRepresentable {
 
     final class Probe: NSView {
         var follow: Binding<Bool>?
+        private var isResettingHorizontalOffset = false
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             let center = NotificationCenter.default
@@ -116,7 +117,11 @@ private struct ScrollTracker: NSViewRepresentable {
 
         // AppKit can retain a horizontal offset while the document reflows on resize.
         @objc func resetHorizontalOffset() {
-            guard let clip = enclosingScrollView?.contentView, clip.bounds.minX != 0 else { return }
+            guard !isResettingHorizontalOffset,
+                  let clip = enclosingScrollView?.contentView, clip.bounds.minX != 0 else { return }
+            // setBoundsOrigin posts this notification synchronously. Do not re-enter.
+            isResettingHorizontalOffset = true
+            defer { isResettingHorizontalOffset = false }
             clip.setBoundsOrigin(NSPoint(x: 0, y: clip.bounds.minY))
         }
 
