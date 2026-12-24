@@ -147,12 +147,19 @@ enum MarkdownReply {
                     path.removeFirst()
                     if path.hasSuffix(">") { path.removeLast() }
                 }
+                guard !path.hasPrefix("#"), !path.hasPrefix("//") else { continue }
+                var isFileURL = false
+                if path.hasPrefix("file://") {
+                    path = String(path.dropFirst("file://".count))
+                    if path.hasPrefix("localhost/") { path.removeFirst("localhost/".count) }
+                    isFileURL = true
+                } else if path.hasPrefix("sandbox:/") && !path.hasPrefix("sandbox://") {
+                    path = String(path.dropFirst(8))
+                }
                 if !path.contains("://"), let line = path.range(of: #"#L[0-9]+(?:-L[0-9]+)?$"#, options: .regularExpression) {
                     path.removeSubrange(line)
                 }
-                guard !path.hasPrefix("#"), !path.hasPrefix("//") else { continue }
-                if path.hasPrefix("sandbox:/") && !path.hasPrefix("sandbox://") { path = String(path.dropFirst(8)) }
-                else if path.range(of: #"^[a-zA-Z][a-zA-Z0-9+.-]*:"#, options: .regularExpression) != nil { continue }
+                if !isFileURL, path.range(of: #"^[a-zA-Z][a-zA-Z0-9+.-]*:"#, options: .regularExpression) != nil { continue }
                 path = path.removingPercentEncoding ?? path
                 var url = URL(fileURLWithPath: path, relativeTo: directory).standardizedFileURL
                 if !path.hasPrefix("/"), !FileManager.default.fileExists(atPath: url.path), let fallback = fallback {
