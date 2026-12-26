@@ -926,7 +926,7 @@ private struct SelectionRow: View {
 
 struct Message: View, Equatable {
     let fallbackDirectory: URL
-    static func == (lhs: Message, rhs: Message) -> Bool { lhs.width == rhs.width && lhs.entry == rhs.entry }
+    static func == (lhs: Message, rhs: Message) -> Bool { lhs.width == rhs.width && lhs.entry == rhs.entry && lhs.fallbackDirectory == rhs.fallbackDirectory }
     let entry: Entry
     let width: CGFloat
     let cancel: () -> Void

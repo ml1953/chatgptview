@@ -8,6 +8,7 @@ struct Transcript: View, Equatable {
     let inset: CGFloat
     let panelWidth: CGFloat
     @State private var follow = true
+    @State private var scrollJob: DispatchWorkItem?
 
     static func == (lhs: Transcript, rhs: Transcript) -> Bool {
         lhs.directory == rhs.directory && lhs.panelWidth == rhs.panelWidth && lhs.inset == rhs.inset && lhs.running == rhs.running && lhs.entries == rhs.entries
@@ -28,8 +29,13 @@ struct Transcript: View, Equatable {
             conversationScroll(proxy, rows: rows)
                 .onChange(of: entries.last) { entry in
                     if entry?.role == "你" { follow = true }
-                    if follow { proxy.scrollTo("end", anchor: .bottom) }
+                    guard follow else { return }
+                    scrollJob?.cancel()
+                    let job = DispatchWorkItem { proxy.scrollTo("end", anchor: .bottom) }
+                    scrollJob = job
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: job)
                 }
+                .onDisappear { scrollJob?.cancel() }
         }
     }
 
@@ -283,11 +289,40 @@ struct LongReply: NSViewRepresentable {
     final class ReplyView: NSTextView {
         var directory: URL?
         var source: String?
+        var measuredWidth: CGFloat = 0
         var measuredHeight: CGFloat = 1
         override var intrinsicContentSize: NSSize {
             NSSize(width: NSView.noIntrinsicMetric, height: measuredHeight)
         }
         override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
+    }
+
+    private func render(_ view: ReplyView) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = ChatTypography.spacing
+        let plain = NSAttributedString(string: text, attributes: [
+            .font: ChatTypography.font, .foregroundColor: ChatTypography.color,
+            .paragraphStyle: paragraph
+        ])
+        if #available(macOS 12, *) {
+            view.textStorage?.setAttributedString(MarkdownReply.render(text, directory: directory, fallback: fallback) ?? plain)
+        } else {
+            view.textStorage?.setAttributedString(plain)
+        }
+        view.source = text
+        view.directory = directory
+    }
+
+    private func measure(_ view: ReplyView, invalidate: Bool) {
+        guard let container = view.textContainer, let layout = view.layoutManager else { return }
+        container.containerSize = NSSize(width: max(1, width), height: CGFloat.greatestFiniteMagnitude)
+        layout.ensureLayout(for: container)
+        let height = max(1, ceil(layout.usedRect(for: container).height) + 2)
+        view.measuredWidth = width
+        view.needsDisplay = true
+        guard abs(height - view.measuredHeight) > 0.5 else { return }
+        view.measuredHeight = height
+        if invalidate { view.invalidateIntrinsicContentSize() }
     }
 
     func makeNSView(context: Context) -> ReplyView {
@@ -297,35 +332,24 @@ struct LongReply: NSViewRepresentable {
         view.isRichText = true
         view.drawsBackground = false
         view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
         view.textContainer?.widthTracksTextView = false
         view.textContainer?.lineFragmentPadding = 0
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // LazyVStack asks for the height before updateNSView runs. Measure once now.
+        render(view)
+        measure(view, invalidate: false)
+        // If the off-screen measurement was not usable, updateNSView will retry.
+        view.measuredWidth = 0
         return view
     }
 
     func updateNSView(_ view: ReplyView, context: Context) {
-        guard let container = view.textContainer, let layout = view.layoutManager else { return }
         if view.source != text || view.directory != directory {
-            view.directory = directory
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = ChatTypography.spacing
-            let plain = NSAttributedString(string: text, attributes: [
-                .font: ChatTypography.font, .foregroundColor: ChatTypography.color,
-                .paragraphStyle: paragraph
-            ])
-            if #available(macOS 12, *) {
-                view.textStorage?.setAttributedString(MarkdownReply.render(text, directory: directory, fallback: fallback) ?? plain)
-            } else {
-                view.textStorage?.setAttributedString(plain)
-            }
-            view.source = text
+            render(view)
+            view.measuredWidth = 0
         }
-        container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
-        layout.ensureLayout(for: container)
-        let height = ceil(layout.usedRect(for: container).height) + 2
-        if height != view.measuredHeight {
-            view.measuredHeight = height
-            view.invalidateIntrinsicContentSize()
-        }
+        guard view.measuredWidth != width else { return }
+        measure(view, invalidate: true)
     }
 }
