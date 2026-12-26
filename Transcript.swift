@@ -9,6 +9,7 @@ struct Transcript: View, Equatable {
     let panelWidth: CGFloat
     @State private var follow = true
     @State private var scrollJob: DispatchWorkItem?
+    @State private var initialScrollAttempts = 0
 
     static func == (lhs: Transcript, rhs: Transcript) -> Bool {
         lhs.directory == rhs.directory && lhs.panelWidth == rhs.panelWidth && lhs.inset == rhs.inset && lhs.running == rhs.running && lhs.entries == rhs.entries
@@ -71,8 +72,26 @@ struct Transcript: View, Equatable {
                 .background(ScrollTracker(follow: $follow))
             }
             .frame(width: panelWidth, alignment: .leading)
-            .onAppear { proxy.scrollTo("end", anchor: .bottom) }
+            .onAppear {
+                follow = true
+                initialScrollAttempts = 0
+                scrollToLatest(proxy)
+            }
             .overlay(bottomButton(proxy), alignment: .bottom)
+    }
+
+    private func scrollToLatest(_ proxy: ScrollViewProxy) {
+        guard initialScrollAttempts < 6 else { return }
+        initialScrollAttempts += 1
+        scrollJob?.cancel()
+        let delay: TimeInterval = initialScrollAttempts == 1 ? 0.01 : 0.12
+        let job = DispatchWorkItem {
+            follow = true
+            proxy.scrollTo("end", anchor: .bottom)
+            scrollToLatest(proxy)
+        }
+        scrollJob = job
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: job)
     }
 
     @ViewBuilder private func messages(_ rows: [ConversationRow], width: CGFloat) -> some View {
