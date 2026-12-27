@@ -77,7 +77,7 @@ To let Codex actually create or modify files, pick at least "project auto" or "a
 | **Read-only** | Reads files and answers, never writes |
 | **Project auto** | Reads and writes inside the project folder, asks before stepping outside |
 | **Ask every time** | Prompts before each command or file change |
-| **Full access** | No prompts; Codex may run commands, touch files outside the project, and use the network |
+| **Full access** | No prompts; Codex may run commands, touch files outside the project, use the network, and accept follow-up messages during a task |
 
 Permissions are **saved per project**. You can switch modes mid-task, but **the running task keeps the mode it started with**; the new one applies from the next turn, including queued messages. To stop immediately, use "Stop task and clear queue" in the permission menu — file operations already completed stay on disk.
 

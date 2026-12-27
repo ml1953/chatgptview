@@ -15,10 +15,18 @@ if [[ "$1" = app-server ]]; then
     echo '{"id":1,"result":{}}'
     read -r line
     read -r line
-    [[ "$line" = *on-request* && "$line" = *workspace-write* ]] || exit 4
+    if [[ "$line" == *danger-full-access* ]]; then
+        [[ "$line" == *never* ]] || exit 4
+    else
+        [[ "$line" = *on-request* && "$line" = *workspace-write* ]] || exit 4
+    fi
     echo '{"id":2,"result":{"thread":{"id":"mock"}}}'
     read -r line
-    [[ "$line" = *turn*start* && "$line" = *on-request* ]] || exit 5
+    if [[ "$line" == *dangerFullAccess* ]]; then
+        [[ "$line" = *turn*start* ]] || exit 5
+    else
+        [[ "$line" = *turn*start* && "$line" = *on-request* ]] || exit 5
+    fi
     echo '{"id":11,"result":{"turn":{"id":"turn"}}}'
     if [[ "$line" == *steer-test* ]]; then
         read -r steer
@@ -69,16 +77,19 @@ func pump() {
 for (mode, sandbox) in [(Access.readOnly,"read-only"), (.auto,"workspace-write"), (.full,"danger-full-access"), (.ask,"workspace-write")] {
     store.newChat()
     store.project.access = mode
-    store.chat.draft = (mode == .auto ? "auto-test " : "") + "expect " + sandbox
+    store.chat.draft = (mode == .auto ? "auto-test " : mode == .full ? "steer-test " : "") + "expect " + sandbox
     store.send()
-    if mode != .ask {
+    if mode == .full {
+        store.chat.draft = "supplement"
+        store.send()
+    } else if mode != .ask {
         store.chat.draft = (mode == .auto ? "auto-test " : "") + "followup expect " + sandbox
         store.send(queued:true)
     }
     let deadline = Date().addingTimeInterval(10)
     while store.running && Date() < deadline { pump() }
     precondition(!store.running && store.chat.thread == "mock", mode.rawValue)
-    precondition(store.chat.entries.filter { $0.role == "Codex" && $0.text == "ok" }.count == (mode == .ask ? 1 : 2), mode.rawValue)
+    precondition(store.chat.entries.filter { $0.role == "Codex" && $0.text == "ok" }.count == (mode == .ask || mode == .full ? 1 : 2), mode.rawValue)
     precondition(!store.chat.entries.contains { $0.role == "执行中" || $0.role == "错误" })
     print(mode.rawValue, "OK")
 }

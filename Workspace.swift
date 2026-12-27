@@ -39,7 +39,7 @@ struct Project: Codable, Identifiable {
     var serviceTier: String?
     var access = Access.ask
     // Explicit read-only networking also needs the CLI's per-turn sandbox policy.
-    var usesExec: Bool { !access.canRequestApproval && !(access == .readOnly && network) }
+    var usesExec: Bool { access == .readOnly && !network }
     var network = false
     var chats = [Chat()]
 }
