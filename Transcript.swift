@@ -314,6 +314,20 @@ struct LongReply: NSViewRepresentable {
             NSSize(width: NSView.noIntrinsicMetric, height: measuredHeight)
         }
         override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            scheduleRedraw()
+        }
+
+        func scheduleRedraw() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.window != nil else { return }
+                self.needsDisplay = true
+                self.layer?.setNeedsDisplay()
+                self.displayIfNeeded()
+            }
+        }
     }
 
     private func render(_ view: ReplyView) {
@@ -330,6 +344,7 @@ struct LongReply: NSViewRepresentable {
         }
         view.source = text
         view.directory = directory
+        view.scheduleRedraw()
     }
 
     private func measure(_ view: ReplyView, invalidate: Bool) {
@@ -339,9 +354,11 @@ struct LongReply: NSViewRepresentable {
         let height = max(1, ceil(layout.usedRect(for: container).height) + 2)
         view.measuredWidth = width
         view.needsDisplay = true
+        view.scheduleRedraw()
         guard abs(height - view.measuredHeight) > 0.5 else { return }
         view.measuredHeight = height
         if invalidate { view.invalidateIntrinsicContentSize() }
+        view.scheduleRedraw()
     }
 
     func makeNSView(context: Context) -> ReplyView {
