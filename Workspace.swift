@@ -164,7 +164,7 @@ final class Conversation {
     var busy: Bool { workspace.loginBusy || running }
     var running: Bool { session != nil }
     var permissionPending: Bool { activeAccess.map { $0 != project.access } ?? false }
-    var canSteer: Bool { running && !permissionPending && project.access != .auto && !project.usesExec }
+    var canSteer: Bool { running && !permissionPending && !project.usesExec }
     private var session: ConversationSession? {
         willSet { workspace.objectWillChange.send() }
     }
@@ -374,7 +374,7 @@ final class Workspace: ObservableObject {
     }
     var activeAccess: Access? { conversations[chat.id]?.activeAccess }
     var permissionPending: Bool { activeAccess.map { $0 != project.access } ?? false }
-    var canSteer: Bool { running && !permissionPending && project.access != .auto && !project.usesExec }
+    var canSteer: Bool { running && !permissionPending && !project.usesExec }
     var anyRunning: Bool { conversations.values.contains { $0.running } }
     func isRunning(project id: UUID) -> Bool {
         conversations.values.contains { $0.projectID == id && $0.running }

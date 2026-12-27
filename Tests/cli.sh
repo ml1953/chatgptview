@@ -20,10 +20,15 @@ if [[ "$1" = app-server ]]; then
     read -r line
     [[ "$line" = *turn*start* && "$line" = *on-request* ]] || exit 5
     echo '{"id":11,"result":{"turn":{"id":"turn"}}}'
-    if [[ "$line" != *auto-test* ]]; then
-    echo '{"id":88,"method":"item/tool/requestUserInput","params":{"questions":[{"id":"style","header":"风格","question":"画面风格","options":[{"label":"水墨","description":"淡彩"}]},{"id":"title","header":"片名","question":"片名"}]}}'
-    read -r reply
-    [[ "$reply" == *水墨* && "$reply" == *山河* && "$reply" == *88* ]] || exit 12
+    if [[ "$line" == *steer-test* ]]; then
+        read -r steer
+        [[ "$steer" == *steer* && "$steer" == *supplement* ]] || exit 15
+        echo '{"id":12,"result":{}}'
+        sleep 0.2
+    elif [[ "$line" != *auto-test* ]]; then
+        echo '{"id":88,"method":"item/tool/requestUserInput","params":{"questions":[{"id":"style","header":"风格","question":"画面风格","options":[{"label":"水墨","description":"淡彩"}]},{"id":"title","header":"片名","question":"片名"}]}}'
+        read -r reply
+        [[ "$reply" == *水墨* && "$reply" == *山河* && "$reply" == *88* ]] || exit 12
     fi
     echo '{"method":"item/completed","params":{"item":{"id":"a","type":"agentMessage","text":"ok"}}}'
     echo '{"method":"turn/completed","params":{"turn":{"id":"turn","status":"completed"}}}'
@@ -97,6 +102,21 @@ for (from, to) in [(Access.auto, Access.readOnly), (.ask, .auto), (.auto, .ask),
     precondition(store.chat.entries.contains { $0.id == cancelled && $0.delivery == "已取消" })
     print(from.rawValue, "->", to.rawValue, "OK")
 }
+// In auto mode a second message supplements the active turn instead of queueing.
+store.newChat()
+store.changeAccess(.auto)
+store.project.instructions = "steer-test"
+store.chat.draft = "steer-test expect workspace-write"
+store.send()
+precondition(store.canSteer)
+store.chat.draft = "supplement"
+store.send()
+var steerDeadline = Date().addingTimeInterval(10)
+while store.running && Date() < steerDeadline { pump() }
+precondition(!store.running)
+precondition(store.chat.entries.contains { $0.role == "你" && $0.text == "supplement" && $0.delivery == "已追加" })
+print("Auto steer OK")
+
 store.ask(["questions": [["id":"q", "question":"取消"]]], id: "old") { _ in fatalError("stale response") }
 let old = store.question!
 store.clearQuestions("old")

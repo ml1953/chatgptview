@@ -760,7 +760,7 @@ struct Desk: View {
                 }.compatibleHelp(path)
             }
             Composer(text: $store.chat.draft,
-                     hint: store.running ? (!store.canSteer ? "输入下一条消息，回车排队…" : "继续补充指令，或排队等下一轮…") : "输入消息，Shift + 回车换行…") {
+                     hint: store.running ? (!store.canSteer ? "输入下一条消息，回车排队…" : "继续补充到当前任务，或排队等下一轮…") : "输入消息，Shift + 回车换行…") {
                 store.send()
             }.frame(height: 66).id(store.chat.id)
             HStack {
@@ -786,7 +786,7 @@ struct Desk: View {
                         CompatibleSymbol("arrow.up.circle.fill").font(.system(size: 29))
                             .foregroundColor(emptyDraft ? .secondary : .primary)
                     }.buttonStyle(PlainButtonStyle()).disabled(emptyDraft)
-                        .compatibleHelp(store.running ? (!store.canSteer ? "排队（回车）" : "追加到当前任务（回车）") : "发送（回车）")
+                        .compatibleHelp(store.running ? (!store.canSteer ? "排队（回车）" : "补充到当前任务（回车）") : "发送（回车）")
                 } else if !store.busy {
                     Button("选择登录方式") { chooseLogin() }
                 }

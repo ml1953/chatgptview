@@ -29,7 +29,7 @@ It is not a reskin of the official client and it does not proxy your traffic. It
 - **Four permission modes** — read-only, project auto, ask-every-time, full access
 - **Answer Codex inside the window** — multiple-choice questions, confirmations and permission prompts
 - **Attachments** (files and images), model and reasoning-effort selection
-- **Keep chatting while it works** — messages queue and run in order after the current turn
+- **Keep chatting while it works** — follow-up messages supplement the current turn by default, with optional queueing for the next turn
 - **Session resume** — quit and pick up where you left off
 - **Update checks** against GitHub Releases
 

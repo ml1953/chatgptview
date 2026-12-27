@@ -22,7 +22,7 @@ enum Access: String, Codable, CaseIterable {
         switch self {
         case .readOnly: return "允许读取和运行只读命令，禁止写入。"
         case .ask: return "可在项目内制作文件。需要额外权限时会询问你。"
-        case .auto: return "项目内操作自动执行，需要额外权限时弹窗询问。运行期间新消息排队。"
+        case .auto: return "项目内操作自动执行，需要额外权限时弹窗询问。运行期间新消息默认补充到当前任务，也可选择排队。"
         case .full: return "命令可访问当前用户的文件和网络，无需审批。"
         }
     }
