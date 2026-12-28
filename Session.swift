@@ -22,7 +22,7 @@ enum Access: String, Codable, CaseIterable {
         switch self {
         case .readOnly: return "允许读取和运行只读命令，禁止写入。"
         case .ask: return "可在项目内制作文件。需要额外权限时会询问你。"
-        case .auto: return "项目内操作自动执行，需要额外权限时弹窗询问。运行期间新消息默认补充到当前任务，也可选择排队。"
+        case .auto: return "项目内操作自动执行，需要额外权限时在对话中询问。运行期间新消息默认补充到当前任务，也可选择排队。"
         case .full: return "命令可访问当前用户的文件和网络，无需审批。运行期间新消息默认补充到当前任务。"
         }
     }
@@ -261,23 +261,34 @@ final class InteractiveCLI: ConversationSession {
             workspace?.notice = "当前版本暂不支持此工具请求（\(method)），已告知 Codex。"
             server.send(["id": id, "error": ["code": -32601, "message": "Unsupported request"]]); return
         }
-        var allowed = false
-        if project.access.canRequestApproval && !stopping {
-            let alert = NSAlert()
-            alert.messageText = "允许“\(project.name)”此次额外权限请求？"
-            let changes = pendingChanges[params["itemId"] as? String ?? ""]
-            var details = ["reason","cwd","command","grantRoot"].compactMap { params[$0] as? String }
-            for field in ["networkApprovalContext", "additionalPermissions"] {
-                if let detail = params[field] as? Object { details.append(String(describing: detail)) }
-            }
-            alert.informativeText = (details + [changes ?? "", isGrant ? String(describing: permissions) : ""]).joined(separator: "\n")
-            alert.addButton(withTitle: "拒绝")
-            alert.addButton(withTitle: isGrant ? "允许本轮" : "允许一次")
-            allowed = alert.runModal() == .alertSecondButtonReturn
+        let respond: (Bool) -> Void = { [weak self] allowed in
+            guard let self = self, !self.ended else { return }
+            let accept = allowed && !self.stopping && self.project.access.canRequestApproval
+            let response: Object = isGrant ? ["permissions": accept ? permissions : [:], "scope": "turn"]
+                                           : ["decision": accept ? "accept" : "decline"]
+            self.server.send(["id": id, "result": response])
         }
-        let response: Object = isGrant ? ["permissions": allowed ? permissions : [:], "scope": "turn"]
-                                       : ["decision": allowed ? "accept" : "decline"]
-        server.send(["id": id, "result": response])
+        guard project.access.canRequestApproval, !stopping, let owner = workspace,
+              let key = id as? AnyHashable else { respond(false); return }
+
+        let command = method == "item/commandExecution/requestApproval"
+        let title = isGrant ? "额外权限申请" : (command ? "执行命令" : "修改文件")
+        var lines = [String]()
+        for (field, label) in [("reason", "原因"), ("cwd", "工作目录"), ("command", "命令"), ("grantRoot", "授权目录")] {
+            if let value = params[field] as? String, !value.isEmpty { lines.append(label + "\n" + value) }
+        }
+        if let paths = pendingChanges[params["itemId"] as? String ?? ""], !paths.isEmpty {
+            lines.append("涉及文件\n" + paths)
+        }
+        for (field, label) in [("networkApprovalContext","网络访问"), ("additionalPermissions","附加权限"), ("permissions","请求权限")] {
+            guard let value = params[field], !(value is NSNull) else { continue }
+            let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed])
+            let detail = data.flatMap { String(data: $0, encoding: .utf8) } ?? String(describing: value)
+            lines.append(label + "\n" + detail)
+        }
+        owner.approvals.append(CLIApproval(requestID: key, project: project.name, title: title,
+            details: lines.isEmpty ? "未提供操作详情，请谨慎确认。" : lines.joined(separator: "\n\n"),
+            allowTitle: isGrant ? "允许本轮" : "允许一次", reply: respond))
     }
 
     private func update(_ key: String, role: String, text: String, delta: Bool = false) {
@@ -318,6 +329,7 @@ final class InteractiveCLI: ConversationSession {
         }
         flushText()
         if event["method"] as? String == "serverRequest/resolved", let id = params["requestId"] as? AnyHashable {
+            workspace?.approvals.removeAll { $0.requestID == id }
             workspace?.clearQuestions(id)
             return
         }
@@ -348,6 +360,7 @@ final class InteractiveCLI: ConversationSession {
         let method = event["method"] as? String ?? ""
         if method == "turn/completed", let info = params["turn"] as? Object {
             if let id = info["id"] as? String, id != turn { return }
+            workspace?.approvals.removeAll()
             if stopping || info["status"] as? String == "interrupted" {
                 stopping = true
                 workspace?.append("系统", "已停止")

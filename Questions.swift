@@ -59,3 +59,14 @@ extension Conversation {
         question = requests.first?.remaining.first
     }
 }
+
+// Pending approvals are scoped to a live conversation and never saved to disk.
+struct CLIApproval: Identifiable {
+    let id = UUID()
+    let requestID: AnyHashable
+    let project: String
+    let title: String
+    let details: String
+    let allowTitle: String
+    let reply: (Bool) -> Void
+}

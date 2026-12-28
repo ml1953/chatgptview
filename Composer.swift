@@ -49,6 +49,63 @@ struct CompatibleSymbol: View {
 }
 
 final class ComposerTextView: NSTextView {
+    var receiveFiles: (([URL]) -> Void)?
+    var receiveImage: ((Data) -> Void)?
+    var resize: ((CGFloat) -> Void)?
+    private var measuredHeight: CGFloat = 0
+
+    func measure() {
+        guard let layout = layoutManager, let container = textContainer, bounds.width > 0 else { return }
+        layout.ensureLayout(for: container)
+        let bottom = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY)
+        let height = min(200, max(66, ceil(bottom + textContainerInset.height * 2)))
+        guard measuredHeight != height else { return }
+        measuredHeight = height
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.window != nil else { return }
+            self.resize?(self.measuredHeight)
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let previous = frame.width
+        super.setFrameSize(newSize)
+        if previous != newSize.width { DispatchQueue.main.async { [weak self] in self?.measure() } }
+    }
+
+    private func files(_ board: NSPasteboard) -> [URL] {
+        board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        files(sender.draggingPasteboard).isEmpty ? super.draggingEntered(sender) : .copy
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        files(sender.draggingPasteboard).isEmpty ? super.draggingUpdated(sender) : .copy
+    }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = files(sender.draggingPasteboard)
+        guard !urls.isEmpty else { return super.performDragOperation(sender) }
+        receiveFiles?(urls)
+        return true
+    }
+
+    override func paste(_ sender: Any?) {
+        if !pasteAttachment(from: .general) { super.paste(sender) }
+    }
+
+    func pasteAttachment(from board: NSPasteboard) -> Bool {
+        let urls = files(board)
+        if !urls.isEmpty { receiveFiles?(urls); return true }
+        if let png = board.data(forType: .png) { receiveImage?(png); return true }
+        if let data = board.data(forType: .tiff), let image = NSBitmapImageRep(data: data),
+           let png = image.representation(using: .png, properties: [:]) {
+            receiveImage?(png)
+            return true
+        }
+        return false
+    }
+
     var hint = "" {
         didSet { if oldValue != hint { needsDisplay = true } }
     }
@@ -68,6 +125,7 @@ final class ComposerTextView: NSTextView {
 
     override func didChangeText() {
         super.didChangeText()
+        measure()
         needsDisplay = true
     }
 
@@ -80,11 +138,16 @@ final class ComposerTextView: NSTextView {
 struct Composer: NSViewRepresentable {
     @Binding var text: String
     let hint: String
+    let focusRequest: UUID
+    let receiveFiles: ([URL]) -> Void
+    let receiveImage: (Data) -> Void
+    let resize: (CGFloat) -> Void
     var submit: () -> Void
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: Composer
-        init(_ parent: Composer) { self.parent = parent }
+        var lastFocus: UUID
+        init(_ parent: Composer) { self.parent = parent; lastFocus = parent.focusRequest }
 
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView else { return }
@@ -113,6 +176,9 @@ struct Composer: NSViewRepresentable {
         view.isAutomaticQuoteSubstitutionEnabled = false
         view.isAutomaticDashSubstitutionEnabled = false
         view.allowsUndo = true
+        view.registerForDraggedTypes(view.registeredDraggedTypes + [.fileURL])
+        // Keep scrolling available without reserving a visible track in the composer.
+        scroll.hasVerticalScroller = false
         view.font = ChatTypography.font
         view.textColor = ChatTypography.color
         view.textContainerInset = NSSize(width: 0, height: 5)
@@ -126,6 +192,20 @@ struct Composer: NSViewRepresentable {
         context.coordinator.parent = self
         guard let view = scroll.documentView as? ComposerTextView else { return }
         view.hint = hint
+        view.receiveFiles = receiveFiles
+        view.receiveImage = receiveImage
+        view.resize = resize
+        if context.coordinator.lastFocus != focusRequest {
+            context.coordinator.lastFocus = focusRequest
+            DispatchQueue.main.async { [weak view] in
+                guard let view = view, !view.hasMarkedText() else { return }
+                view.window?.makeFirstResponder(view)
+                let end = NSRange(location: (view.string as NSString).length, length: 0)
+                view.setSelectedRange(end)
+                view.scrollRangeToVisible(end)
+            }
+        }
+        defer { view.measure() }
         guard !view.hasMarkedText(), view.string != text else { return }
         view.string = text
         view.needsDisplay = true

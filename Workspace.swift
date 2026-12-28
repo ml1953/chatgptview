@@ -7,6 +7,15 @@ struct Entry: Codable, Identifiable, Equatable {
     var text: String
     var delivery: String?
     var workingDirectory: String?
+    var originalDraft: String?
+    var originalFiles: [String]?
+    var outcome: String?
+    var elapsed: Int?
+
+    static func outgoing(_ draft: String, files: [String]) -> Entry {
+        Entry(role: "你", text: ([draft] + files.map { "📎 " + $0 }).joined(separator: "\n"),
+              delivery: "排队中", originalDraft: files.isEmpty ? nil : draft, originalFiles: files.isEmpty ? nil : files)
+    }
 
     mutating func recoverPending() {
         switch delivery {
@@ -23,7 +32,14 @@ struct Chat: Codable, Identifiable {
     var entries: [Entry] = []
     var draft = ""
     var attachments: [String] = []
+    var customTitle: String?
+    var pinned: Bool?
+    var archived: Bool?
+    var unread: Bool?
+    var lastFailed: Bool?
+    var lastActivity: Date?
     var title: String {
+        if let name = customTitle, !name.isEmpty { return name }
         guard let first = entries.first else { return "新对话" }
         return String(first.text.prefix(32)).replacingOccurrences(of: "\n", with: " ")
     }
@@ -42,6 +58,7 @@ struct Project: Codable, Identifiable {
     var usesExec: Bool { access == .readOnly && !network }
     var network = false
     var chats = [Chat()]
+    var lastChatID: UUID?
 }
 
 struct CodexOption: Equatable, Identifiable {
@@ -80,10 +97,58 @@ struct CodexModel: Equatable, Identifiable {
     }
 }
 
+struct ChatHit: Identifiable, Equatable {
+    let projectID: UUID
+    let chatID: UUID
+    let entryID: UUID?
+    let snippet: String
+    var id: UUID { entryID ?? chatID }
+
+    static func excerpt(_ text: String, matching query: String) -> String? {
+        guard !query.isEmpty, let range = text.range(of: query, options: [.caseInsensitive], locale: .current) else { return nil }
+        let start = text.index(range.lowerBound, offsetBy: -9, limitedBy: text.startIndex) ?? text.startIndex
+        let end = text.index(range.upperBound, offsetBy: 32, limitedBy: text.endIndex) ?? text.endIndex
+        return (start == text.startIndex ? "" : "…") + text[start..<end].replacingOccurrences(of: "\n", with: " ")
+            + (end == text.endIndex ? "" : "…")
+    }
+}
+
+extension Project {
+    var recentChats: [Chat] {
+        chats.enumerated().sorted { a, b in
+            let pinned = a.element.pinned == true
+            if pinned != (b.element.pinned == true) { return pinned }
+            let left = a.element.lastActivity ?? .distantPast
+            let right = b.element.lastActivity ?? .distantPast
+            return left == right ? a.offset < b.offset : left > right
+        }.map { $0.element }
+    }
+}
+
 struct Library: Codable {
     var projects = [Project(name: "我的项目")]
     var projectIndex = 0
     var chatIndex = 0
+
+    func matches(_ query: String, only chatID: UUID? = nil) -> [ChatHit] {
+        guard !query.isEmpty else { return [] }
+        var hits = [ChatHit]()
+        for project in projects {
+            for chat in project.recentChats where chatID == nil || chat.id == chatID {
+                let previous = hits.count
+                for entry in chat.entries.reversed() {
+                    if Task.isCancelled { return [] }
+                    if let text = ChatHit.excerpt(entry.text, matching: query) {
+                        hits.append(ChatHit(projectID: project.id, chatID: chat.id, entryID: entry.id, snippet: text))
+                    }
+                }
+                if hits.count == previous, chatID == nil, let text = ChatHit.excerpt(chat.title, matching: query) {
+                    hits.append(ChatHit(projectID: project.id, chatID: chat.id, entryID: nil, snippet: text))
+                }
+            }
+        }
+        return hits
+    }
 }
 
 struct Engine {
@@ -176,12 +241,59 @@ final class Conversation {
         willSet { workspace.objectWillChange.send() }
     }
     var requests: [CLIQuestions] = []
+    var approvals: [CLIApproval] = [] {
+        willSet { workspace.objectWillChange.send() }
+    }
+
+    func decide(_ item: CLIApproval, allow: Bool) {
+        guard !stopping, approvals.first?.id == item.id else { return }
+        let pending = approvals.removeFirst()
+        pending.reply(allow)
+    }
 
     func save() { workspace.save() }
     func append(_ role: String, _ text: String) {
         chat.entries.append(Entry(role: role, text: text, workingDirectory: workingDirectory.path))
     }
-    func stop() { session?.stop() }
+    private(set) var startedAt: Date?
+    private var taskMessage: UUID?
+    private var outputStart = 0
+    var progress: String {
+        if stopping { return "正在停止" }
+        if !approvals.isEmpty { return "等待你的审批" }
+        if question != nil { return "等待你的回答" }
+        let entries = chat.entries
+        guard let latest = entries.dropFirst(outputStart).last(where: { $0.role != "你" }) else {
+            return "等待响应"
+        }
+        switch latest.role {
+        case "执行中": return "正在执行命令"
+        case "准备修改":
+            let path = latest.text.split(separator: "\n").first.map(String.init) ?? ""
+            return path.isEmpty ? "正在修改文件" : "正在修改 " + URL(fileURLWithPath: path).lastPathComponent
+        case "进度": return String(latest.text.prefix(120)).replacingOccurrences(of: "\n", with: " ")
+        case "Codex": return "正在生成回复"
+        case "错误": return "任务出错"
+        default: return "处理中"
+        }
+    }
+
+    private var continueAfterStop = false
+    var stopping: Bool { session?.stopping == true }
+    var queuedIDs: [UUID] { queue.map { $0.id } }
+
+    func moveEarlier(_ id: UUID) {
+        guard let index = queue.firstIndex(where: { $0.id == id }), index > 0 else { return }
+        workspace.objectWillChange.send()
+        queue.swapAt(index, index - 1)
+    }
+
+    func stop(continueQueue: Bool = false) {
+        continueAfterStop = continueQueue
+        workspace.objectWillChange.send()
+        approvals.removeAll()
+        session?.stop()
+    }
 
     func send(queued: Bool = false) {
         guard !busy || running, !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -195,8 +307,12 @@ final class Conversation {
             }
         } catch { notice = error.localizedDescription; return }
         guard session?.stopping != true else { return }
-        let entry = Entry(role: "你", text: ([chat.draft] + chat.attachments.map { "📎 " + $0 }).joined(separator: "\n"), delivery: "排队中")
+        let entry = Entry.outgoing(chat.draft, files: chat.attachments)
         chat.entries.append(entry)
+        chat.archived = nil
+        chat.unread = nil
+        chat.lastFailed = nil
+        chat.lastActivity = Date()
         let input = (id: entry.id, draft: chat.draft, attachments: chat.attachments)
         chat.draft = ""
         chat.attachments = []
@@ -231,6 +347,9 @@ final class Conversation {
         var message = chat
         message.draft = input.draft
         message.attachments = input.attachments
+        taskMessage = input.id
+        outputStart = chat.entries.count
+        startedAt = Date()
         session = next
         activeAccess = project.access
         next.submit(input.id, chat: message, queued: false)
@@ -262,10 +381,27 @@ final class Conversation {
     func finished(_ sender: ConversationSession, success: Bool) {
         guard session === sender else { return }
         clearQuestions()
+        approvals.removeAll()
+        if let start = startedAt, let id = taskMessage,
+           let index = chat.entries.lastIndex(where: { $0.id == id }) {
+            var entry = chat.entries[index]
+            entry.outcome = sender.stopping ? "已停止" : (success ? "已完成" : "未完成")
+            entry.elapsed = max(0, Int(Date().timeIntervalSince(start)))
+            chat.entries[index] = entry
+        }
+        startedAt = nil
+        taskMessage = nil
+        chat.lastActivity = Date()
         session = nil
         activeAccess = nil
-        if !success || sender.stopping { discardQueue() }
+        let resume = sender.stopping && continueAfterStop
+        continueAfterStop = false
+        if !resume && (!success || sender.stopping) { discardQueue() }
         if !queue.isEmpty { startQueuedTurn() }
+        else if !sender.stopping && (workspace.chat.id != chatID || !workspace.isVisible()) {
+            chat.unread = true
+            chat.lastFailed = !success
+        }
         save()
     }
 
@@ -273,6 +409,15 @@ final class Conversation {
 
 final class Workspace: ObservableObject {
     @Published var library = Library()
+    var isVisible: () -> Bool = { true }
+    func markRead() {
+        if chat.unread == true { chat.unread = nil }
+    }
+    var attentionCount: Int {
+        library.projects.reduce(0) { count, project in
+            count + project.chats.filter { $0.unread == true || waiting(chat: $0.id) }.count
+        }
+    }
     @Published fileprivate var loginBusy = false
     var busy: Bool { loginBusy || running }
     var question: CLIQuestion? { conversations[chat.id]?.question }
@@ -375,6 +520,47 @@ final class Workspace: ObservableObject {
     var activeAccess: Access? { conversations[chat.id]?.activeAccess }
     var permissionPending: Bool { activeAccess.map { $0 != project.access } ?? false }
     var canSteer: Bool { running && !permissionPending && !project.usesExec }
+    var startedAt: Date? { conversations[chat.id]?.startedAt }
+    var progress: String { conversations[chat.id]?.progress ?? "" }
+    @Published private(set) var focusRequest = UUID()
+    var stopping: Bool { conversations[chat.id]?.stopping == true }
+    var queuedIDs: [UUID] { conversations[chat.id]?.queuedIDs ?? [] }
+    func moveEarlier(_ id: UUID) { conversation.moveEarlier(id) }
+    var approval: CLIApproval? { conversations[chat.id]?.approvals.first }
+    func decide(_ item: CLIApproval, allow: Bool) {
+        conversations[chat.id]?.decide(item, allow: allow)
+    }
+    func awaitingApproval(_ id: UUID) -> Bool { conversations[id]?.approvals.first != nil }
+    func waiting(chat id: UUID) -> Bool { awaitingApproval(id) || conversations[id]?.question != nil }
+    func waitingChat(in project: Project) -> Int? {
+        project.chats.firstIndex { awaitingApproval($0.id) } ?? project.chats.firstIndex { waiting(chat: $0.id) }
+    }
+
+    func recover(_ id: UUID, resend: Bool = false) {
+        guard let entry = chat.entries.first(where: { $0.id == id && $0.role == "你" }),
+              entry.delivery != "发送中" else { return }
+        let state = entry.delivery
+        guard !resend || state == "未发送" else { return }
+        guard chat.draft.isEmpty && chat.attachments.isEmpty else {
+            notice = "输入框里还有草稿或附件，请先处理后再恢复。"
+            return
+        }
+        if state == "排队中" {
+            guard queuedIDs.contains(id) else { return }
+            cancelQueued(id)
+        }
+        chat.draft = entry.originalDraft ?? entry.text
+        chat.attachments = entry.originalFiles ?? []
+        focusRequest = UUID()
+        if resend && state == "未发送" {
+            guard !busy && signedIn else {
+                notice = "消息已恢复。请在登录且当前任务结束后发送。"
+                return
+            }
+            send()
+        }
+    }
+
     var anyRunning: Bool { conversations.values.contains { $0.running } }
     func isRunning(project id: UUID) -> Bool {
         conversations.values.contains { $0.projectID == id && $0.running }
@@ -404,6 +590,7 @@ final class Workspace: ObservableObject {
                         saved.projects[project].chats[chat].entries = entries
                     }
                 }
+                saved.projects[saved.projectIndex].lastChatID = saved.projects[saved.projectIndex].chats[saved.chatIndex].id
                 library = saved
             }
         } catch {
@@ -455,12 +642,16 @@ final class Workspace: ObservableObject {
         disk.sync {}
     }
 
-    func select(_ index: Int, chat: Int = 0) {
-        guard library.projects.indices.contains(index),
-              library.projects[index].chats.indices.contains(chat) else { return }
+    func select(_ index: Int, chat requested: Int? = nil) {
+        guard library.projects.indices.contains(index) else { return }
+        let target = library.projects[index]
+        let chat = requested ?? target.chats.firstIndex { $0.id == target.lastChatID } ?? 0
+        guard target.chats.indices.contains(chat) else { return }
         var next = library
         next.projectIndex = index
         next.chatIndex = chat
+        next.projects[index].lastChatID = target.chats[chat].id
+        next.projects[index].chats[chat].unread = nil
         library = next
         scheduleSave()
     }
@@ -470,9 +661,43 @@ final class Workspace: ObservableObject {
         select(library.projects.count - 1)
     }
 
+    func updateChat(_ id: UUID, change: (inout Chat) -> Void) {
+        guard let index = project.chats.firstIndex(where: { $0.id == id }) else { return }
+        var copy = project.chats[index]
+        change(&copy)
+        project.chats[index] = copy
+    }
+
+    func setArchived(_ id: UUID, _ archived: Bool) {
+        guard !isRunning(chat: id), let index = project.chats.firstIndex(where: { $0.id == id }),
+              (project.chats[index].archived == true) != archived else { return }
+        var next = library
+        let p = next.projectIndex
+        next.projects[p].chats[index].archived = archived
+        if archived && next.chatIndex == index {
+            if let active = next.projects[p].recentChats.first(where: { $0.archived != true }),
+               let position = next.projects[p].chats.firstIndex(where: { $0.id == active.id }) {
+                next.chatIndex = position
+            } else {
+                next.projects[p].chats.insert(Chat(), at: 0)
+                next.chatIndex = 0
+            }
+            next.projects[p].lastChatID = next.projects[p].chats[next.chatIndex].id
+        }
+        library = next
+        save()
+    }
+
     func newChat() {
-        project.chats.insert(Chat(), at: 0)
-        select(library.projectIndex)
+        if let empty = project.chats.firstIndex(where: {
+            $0.archived != true && $0.entries.isEmpty && $0.thread == nil && $0.draft.isEmpty && $0.attachments.isEmpty &&
+            $0.customTitle == nil && $0.pinned != true && !isRunning(chat: $0.id)
+        }) {
+            select(library.projectIndex, chat: empty)
+            return
+        }
+        project.chats.insert(Chat(lastActivity: Date()), at: 0)
+        select(library.projectIndex, chat: 0)
     }
 
     func removeProject(_ id: UUID) {
@@ -491,7 +716,8 @@ final class Workspace: ObservableObject {
             next = Library()
         } else if next.projectIndex == index {
             next.projectIndex = min(index, next.projects.count - 1)
-            next.chatIndex = 0
+            let target = next.projects[next.projectIndex]
+            next.chatIndex = target.chats.firstIndex { $0.id == target.lastChatID } ?? 0
         } else if index < next.projectIndex {
             next.projectIndex -= 1
         }
@@ -524,8 +750,32 @@ final class Workspace: ObservableObject {
                 next.chatIndex -= 1
             }
         }
+        next.projects[next.projectIndex].lastChatID = next.projects[next.projectIndex].chats[next.chatIndex].id
         library = next
         save()
+    }
+
+    func attach(_ urls: [URL]) {
+        for url in urls where url.isFileURL {
+            let file = url.resolvingSymlinksInPath()
+            var directory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: file.path, isDirectory: &directory),
+                  !directory.boolValue, FileManager.default.isReadableFile(atPath: file.path) else {
+                notice = "请添加可读取的文件。文件夹请通过顶部的项目文件夹按钮添加。"
+                continue
+            }
+            if !chat.attachments.contains(file.path) { chat.attachments.append(file.path) }
+        }
+    }
+
+    func pasteImage(_ data: Data) {
+        do {
+            let folder = root.appendingPathComponent("PastedImages")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent(UUID().uuidString + ".png")
+            try data.write(to: file, options: .withoutOverwriting)
+            attach([file])
+        } catch { notice = "无法粘贴图片，" + error.localizedDescription }
     }
 
     func choose(folders: Bool) {
@@ -600,8 +850,8 @@ final class Workspace: ObservableObject {
         loginBusy = false
     }
 
-    func stop() {
-        conversations[chat.id]?.stop()
+    func stop(continueQueue: Bool = false) {
+        conversations[chat.id]?.stop(continueQueue: continueQueue)
         cancelled = true
         if let task = task, task.isRunning { task.terminate() }
     }

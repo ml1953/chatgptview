@@ -16,13 +16,13 @@
 
 The official ChatGPT desktop app requires **macOS 14 or later**. Plenty of Macs cannot get there: 2017–2019 hardware, corporate machines locked to an older OS, and anyone who refuses to reinstall for a chat app. They are stuck with the browser.
 
-ChatGptView is a native Swift window that wraps the Codex CLI you already have installed. **It runs on macOS 12 and ships as a 1.8 MB app.**
+ChatGptView is a native Swift window that wraps the Codex CLI you already have installed. **It runs on macOS 12 and has a 2.1 MB installer.**
 
 It is not a reskin of the official client and it does not proxy your traffic. It calls your own local Codex CLI. Your login, quota and models stay yours.
 
 ## Features
 
-- **Native window** — Swift, no Electron, macOS 12+, 1.8 MB download
+- **Native window** — Swift, no Electron, macOS 12+, 2.1 MB download
 - **Uses your local Codex CLI login** — ChatGPT OAuth or API key; the CLI is never bundled, so upgrading it just works
 - **Lets Codex edit files on your machine** — something the web app cannot do
 - **Multiple projects and conversations** — sidebar switching, in-conversation search
@@ -68,7 +68,7 @@ You only do this once.
 2. Choose a **permission mode** above the input box
 3. Type a task and hit Enter
 
-To let Codex actually create or modify files, pick at least "project auto" or "ask every time". **Read-only mode cannot write files** — by design.
+To let Codex actually create or modify files, pick at least "project auto" or "ask on request". **Read-only mode cannot write files** — by design.
 
 ## Permission modes
 
@@ -76,10 +76,15 @@ To let Codex actually create or modify files, pick at least "project auto" or "a
 |---|---|
 | **Read-only** | Reads files and answers, never writes |
 | **Project auto** | Reads and writes inside the project folder, asks before stepping outside |
-| **Ask every time** | Prompts before each command or file change |
+| **Ask on request** | Allows project writes and prompts in the conversation when Codex requests extra permissions |
 | **Full access** | No prompts; Codex may run commands, touch files outside the project, use the network, and accept follow-up messages during a task |
 
 Permissions are **saved per project**. You can switch modes mid-task, but **the running task keeps the mode it started with**; the new one applies from the next turn, including queued messages. To stop immediately, use "Stop task and clear queue" in the permission menu — file operations already completed stay on disk.
+
+## Archives and approvals
+
+- Right-click an idle conversation to archive it. Archived conversations remain searchable. Open the archive and restore a conversation or send a new message to return it to the recent list.
+- Select a project marked as awaiting approval to review the request in its conversation. Check the command, directory and permission scope before deciding. Switching projects leaves the request pending.
 
 ## FAQ
 

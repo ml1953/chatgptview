@@ -1,6 +1,27 @@
 import SwiftUI
 
+func highlighted(_ text: String, matching term: String) -> Text {
+    var value = AttributedString(text)
+    if !term.isEmpty, let range = value.range(of: term, options: [.caseInsensitive]) {
+        value[range].backgroundColor = Color.yellow.opacity(0.45)
+        value[range].font = .body.bold()
+    }
+    return Text(value)
+}
+
+struct ReplyCounter {
+    private var ids = Set<UUID>()
+    var count: Int { ids.count }
+    mutating func record(_ entry: Entry?) {
+        guard let entry = entry, entry.role == "Codex" || entry.role == "错误" else { return }
+        ids.insert(entry.id)
+    }
+}
+
 struct Transcript: View, Equatable {
+    let destination: ChatHit?
+    let jump: UUID
+    let term: String
     let entries: [Entry]
     let directory: String
     let running: Bool
@@ -8,11 +29,12 @@ struct Transcript: View, Equatable {
     let inset: CGFloat
     let panelWidth: CGFloat
     @State private var follow = true
+    @State private var unread = ReplyCounter()
     @State private var scrollJob: DispatchWorkItem?
     @State private var initialScrollAttempts = 0
 
     static func == (lhs: Transcript, rhs: Transcript) -> Bool {
-        lhs.directory == rhs.directory && lhs.panelWidth == rhs.panelWidth && lhs.inset == rhs.inset && lhs.running == rhs.running && lhs.entries == rhs.entries
+        lhs.jump == rhs.jump && lhs.destination == rhs.destination && lhs.directory == rhs.directory && lhs.panelWidth == rhs.panelWidth && lhs.inset == rhs.inset && lhs.running == rhs.running && lhs.entries == rhs.entries
     }
 
     var body: some View {
@@ -28,9 +50,22 @@ struct Transcript: View, Equatable {
     private func modernBody(rows: [ConversationRow]) -> some View {
         ScrollViewReader { proxy in
             conversationScroll(proxy, rows: rows)
+                .task(id: jump) {
+                    guard let row = rows.first(where: matches) else { return }
+                    scrollJob?.cancel()
+                    follow = false
+                    do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
+                    proxy.scrollTo(row.id, anchor: .top)
+                }
+                .onChange(of: follow) { active in
+                    if active { unread = ReplyCounter() }
+                    else { scrollJob?.cancel() }
+                }
+                .onChange(of: entries.last?.id) { id in
+                    if id != nil && entries.last?.role == "你" { follow = true }
+                }
                 .onChange(of: entries.last) { entry in
-                    if entry?.role == "你" { follow = true }
-                    guard follow else { return }
+                    guard follow else { unread.record(entry); return }
                     scrollJob?.cancel()
                     let job = DispatchWorkItem { proxy.scrollTo("end", anchor: .bottom) }
                     scrollJob = job
@@ -73,11 +108,18 @@ struct Transcript: View, Equatable {
             }
             .frame(width: panelWidth, alignment: .leading)
             .onAppear {
-                follow = true
-                initialScrollAttempts = 0
-                scrollToLatest(proxy)
+                if destination?.entryID == nil {
+                    follow = true
+                    initialScrollAttempts = 0
+                    scrollToLatest(proxy)
+                }
             }
             .overlay(bottomButton(proxy), alignment: .bottom)
+    }
+
+    private func matches(_ row: ConversationRow) -> Bool {
+        guard let id = destination?.entryID else { return false }
+        return row.id == id || row.steps.contains { $0.id == id }
     }
 
     private func scrollToLatest(_ proxy: ScrollViewProxy) {
@@ -86,7 +128,7 @@ struct Transcript: View, Equatable {
         scrollJob?.cancel()
         let delay: TimeInterval = initialScrollAttempts == 1 ? 0.01 : 0.12
         let job = DispatchWorkItem {
-            follow = true
+            guard follow else { return }
             proxy.scrollTo("end", anchor: .bottom)
             scrollToLatest(proxy)
         }
@@ -94,13 +136,32 @@ struct Transcript: View, Equatable {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: job)
     }
 
+    @ViewBuilder private func messageRow(_ row: ConversationRow, width: CGFloat) -> some View {
+        if row.first.role == "系统" && row.first.text == "已停止" {
+            HStack(spacing: 5) {
+                Image(systemName: "stop.circle").accessibilityHidden(true)
+                Text("已停止")
+            }
+            .font(.system(size: 12))
+            .foregroundColor(.secondary)
+            .frame(maxWidth: .infinity, alignment: .center)
+        } else if row.first.isActivity {
+            Activity(row: row, active: running && row.steps.last?.id == entries.last?.id).equatable()
+        } else {
+            Message(fallbackDirectory: store.projectDataDirectory, entry: row.first, width: width, recover: { store.recover(row.id, resend: $0) }) { store.cancelQueued(row.id) }.equatable()
+        }
+    }
+
     @ViewBuilder private func messages(_ rows: [ConversationRow], width: CGFloat) -> some View {
         ForEach(rows) { row in
-            if row.first.isActivity {
-                Activity(row: row, active: running && row.steps.last?.id == entries.last?.id).equatable()
-            } else {
-                Message(fallbackDirectory: store.projectDataDirectory, entry: row.first, width: width) { store.cancelQueued(row.id) }.equatable()
-            }
+            VStack(alignment: .leading, spacing: 6) {
+                if matches(row), let hit = destination {
+                    highlighted(hit.snippet, matching: term)
+                        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.accentColor.opacity(0.10)).cornerRadius(8)
+                }
+                messageRow(row, width: width)
+            }.id(row.id)
         }
         Color.clear.frame(height: 2).id("end")
     }
@@ -112,9 +173,11 @@ struct Transcript: View, Equatable {
                 follow = true
                 proxy.scrollTo("end", anchor: .bottom)
             }) {
-                CompatibleSymbol("arrow.down")
-                    .padding(9).background(Color(NSColor.controlBackgroundColor))
-                    .clipShape(Circle()).shadow(color: .black.opacity(0.15), radius: 3)
+                HStack(spacing: 6) {
+                    CompatibleSymbol("arrow.down")
+                    if unread.count > 0 { Text("\(unread.count) 条新消息").font(.caption) }
+                }.padding(9).background(Color(NSColor.controlBackgroundColor))
+                    .clipShape(Capsule()).shadow(color: .black.opacity(0.15), radius: 3)
             }.buttonStyle(PlainButtonStyle()).compatibleHelp("回到最新消息").padding(8)
         }
     }
@@ -165,6 +228,20 @@ private struct ScrollTracker: NSViewRepresentable {
 
 @available(macOS 12, *)
 enum MarkdownReply {
+    static let copyPayload = NSAttributedString.Key("ChatGptView.codePayload")
+    static let copyLanguage = NSAttributedString.Key("ChatGptView.codeLanguage")
+
+    // Path expansion for links must never change the text in a code example.
+    private static func originalBlocks(_ source: String) -> [String] {
+        guard let parsed = try? AttributedString(markdown: source) else { return [] }
+        return parsed.runs.compactMap { run -> String? in
+            for component in run.presentationIntent?.components ?? [] {
+                if case .codeBlock = component.kind { return String(parsed[run.range].characters) }
+            }
+            return nil
+        }
+    }
+
     private static let destinations = try! NSRegularExpression(pattern: #"\]\((<[^>\n]+>|[^()\s]+)\)"#)
 
     static func render(_ source: String, directory: URL? = nil, fallback: URL? = nil) -> NSAttributedString? {
@@ -201,6 +278,7 @@ enum MarkdownReply {
         }
         guard let markdown = try? AttributedString(markdown: prepared as String, options: .init(
             interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible), baseURL: directory) else { return nil }
+        var originals = (prepared.isEqual(to: source) ? [] : originalBlocks(source)).makeIterator()
         let result = NSMutableAttributedString(string: "")
         var previousBlock: Int?
         var tables: [Int: NSTextTable] = [:]
@@ -217,6 +295,7 @@ enum MarkdownReply {
             var prefix = ""
             var ordered = false
             var code = false
+            var language = ""
             var traits: NSFontTraitMask = []
             for component in components.reversed() {
                 switch component.kind {
@@ -233,7 +312,8 @@ enum MarkdownReply {
                     paragraph.headIndent += 16
                     paragraph.firstLineHeadIndent += 16
                     color = .secondaryLabelColor
-                case .codeBlock:
+                case .codeBlock(let hint):
+                    language = String((hint ?? "").prefix(24))
                     code = true
                     font = .monospacedSystemFont(ofSize: ChatTypography.size, weight: .regular)
                     paragraph.headIndent = 8
@@ -290,7 +370,18 @@ enum MarkdownReply {
                 }
                 attributes[.foregroundColor] = NSColor.linkColor
             }
-            let text = (newBlock ? prefix : "") + String(markdown[run.range].characters)
+            var body = String(markdown[run.range].characters)
+            if code {
+                body = originals.next() ?? body
+                let header = NSMutableParagraphStyle()
+                header.minimumLineHeight = 30
+                header.maximumLineHeight = 30
+                result.append(NSAttributedString(string: "\u{200B}\n", attributes: [
+                    .paragraphStyle: header, .font: ChatTypography.font,
+                    copyPayload: body, copyLanguage: language
+                ]))
+            }
+            let text = (newBlock ? prefix : "") + body
             result.append(NSAttributedString(string: text, attributes: attributes))
             previousBlock = block
         }
@@ -305,9 +396,58 @@ struct LongReply: NSViewRepresentable {
     let text: String
     let width: CGFloat
 
+    final class CodeButton: NSButton {
+        var body = ""
+        var normalTitle = ""
+        @objc func copyToClipboard() { copyBlock(to: .general) }
+
+        func copyBlock(to board: NSPasteboard) {
+            board.clearContents()
+            title = board.setString(body, forType: .string) ? "已复制" : "复制失败"
+            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(resetTitle), object: nil)
+            perform(#selector(resetTitle), with: nil, afterDelay: 1.5)
+        }
+
+        @objc private func resetTitle() { title = normalTitle }
+    }
+
     final class ReplyView: NSTextView {
         var directory: URL?
         var source: String?
+        private var controls: [(offset: Int, button: CodeButton)] = []
+
+        func rebuildControls() {
+            controls.forEach { $0.button.removeFromSuperview() }
+            controls.removeAll()
+            guard let storage = textStorage else { return }
+            storage.enumerateAttribute(MarkdownReply.copyPayload, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+                guard let body = value as? String else { return }
+                let language = storage.attribute(MarkdownReply.copyLanguage, at: range.location, effectiveRange: nil) as? String ?? ""
+                let button = CodeButton(frame: .zero)
+                button.body = body
+                button.normalTitle = language.isEmpty ? "复制代码" : "复制 " + language + " 代码"
+                button.title = button.normalTitle
+                button.bezelStyle = .rounded
+                button.controlSize = .small
+                button.font = .systemFont(ofSize: 11)
+                button.target = button
+                button.action = #selector(CodeButton.copyToClipboard)
+                button.toolTip = "仅复制这段代码"
+                self.addSubview(button)
+                self.controls.append((range.location, button))
+            }
+        }
+
+        func positionControls(width: CGFloat) {
+            guard let layout = layoutManager else { return }
+            for item in controls {
+                let glyph = layout.glyphIndexForCharacter(at: item.offset)
+                let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                item.button.sizeToFit()
+                let w = min(width, max(100, item.button.frame.width + 12))
+                item.button.frame = NSRect(x: 0, y: line.minY + textContainerOrigin.y + 2, width: w, height: 24)
+            }
+        }
         var measuredWidth: CGFloat = 0
         var measuredHeight: CGFloat = 1
         override var intrinsicContentSize: NSSize {
@@ -342,6 +482,7 @@ struct LongReply: NSViewRepresentable {
         } else {
             view.textStorage?.setAttributedString(plain)
         }
+        view.rebuildControls()
         view.source = text
         view.directory = directory
         view.scheduleRedraw()
@@ -351,6 +492,7 @@ struct LongReply: NSViewRepresentable {
         guard let container = view.textContainer, let layout = view.layoutManager else { return }
         container.containerSize = NSSize(width: max(1, width), height: CGFloat.greatestFiniteMagnitude)
         layout.ensureLayout(for: container)
+        view.positionControls(width: width)
         let height = max(1, ceil(layout.usedRect(for: container).height) + 2)
         view.measuredWidth = width
         view.needsDisplay = true

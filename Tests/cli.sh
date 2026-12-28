@@ -28,7 +28,20 @@ if [[ "$1" = app-server ]]; then
         [[ "$line" = *turn*start* && "$line" = *on-request* ]] || exit 5
     fi
     echo '{"id":11,"result":{"turn":{"id":"turn"}}}'
-    if [[ "$line" == *steer-test* ]]; then
+    if [[ "$line" == *approval-test* ]]; then
+        echo '{"id":90,"method":"item/fileChange/requestApproval","params":{"reason":"撤回测试"}}'
+        echo '{"method":"serverRequest/resolved","params":{"requestId":90}}'
+        echo '{"id":91,"method":"item/commandExecution/requestApproval","params":{"command":"example-command","cwd":"/tmp","reason":"测试审批"}}'
+        echo '{"id":92,"method":"item/permissions/requestApproval","params":{"permissions":{"network":{"enabled":true}}}}'
+        read -r reply
+        [[ "$reply" == *91* && "$reply" == *decline* ]] || exit 21
+        read -r reply
+        [[ "$reply" == *92* && "$reply" == *network* && "$reply" == *turn* ]] || exit 22
+        echo '{"method":"item/started","params":{"item":{"id":"edit","type":"fileChange","changes":[{"path":"sample.swift"}]}}}'
+        echo '{"id":93,"method":"item/fileChange/requestApproval","params":{"itemId":"edit"}}'
+        read -r reply
+        [[ "$reply" == *93* && "$reply" == *accept* ]] || exit 23
+    elif [[ "$line" == *steer-test* ]]; then
         read -r steer
         [[ "$steer" == *steer* && "$steer" == *supplement* ]] || exit 15
         echo '{"id":12,"result":{}}'
@@ -146,7 +159,9 @@ while store.question == nil && Date() < deadline {
     RunLoop.current.run(until: Date().addingTimeInterval(0.02))
 }
 precondition(store.question != nil)
+precondition(store.startedAt != nil && store.progress == "等待你的回答")
 let questionA = store.question!.id
+precondition(store.waiting(chat: chatA) && store.waitingChat(in: store.project) == store.library.chatIndex)
 store.newChat()
 precondition(!store.running && store.question == nil && store.isRunning(project: projectA))
 store.chat.draft = "保留的草稿"
@@ -167,8 +182,10 @@ store.select(indexA)
 precondition(!store.running && !store.busy && store.anyRunning && store.question == nil)
 deadline = Date().addingTimeInterval(10)
 while store.isRunning(project: projectB) && Date() < deadline { pump() }
+precondition(store.library.projects[indexB].chats[0].unread == true && store.attentionCount == 2)
 store.select(indexB)
 precondition(!store.running && !store.isRunning(project: projectB))
+precondition(store.chat.unread != true)
 precondition(store.chat.id == chatB && store.chat.entries.filter { $0.role == "Codex" }.count == 2)
 precondition(store.isRunning(chat: chatA) && store.question == nil)
 
@@ -200,6 +217,152 @@ precondition(!store.anyRunning && store.question == nil)
 precondition(store.chat.id == chatA && store.chat.entries.filter { $0.role == "Codex" }.count == 1)
 precondition(!store.chat.entries.contains { $0.role == "错误" })
 print("Concurrent projects, background questions, queue isolation and stop isolation OK")
+store.select(indexB)
+store.select(indexA)
+precondition(store.chat.id == chatA && !store.waiting(chat: chatA))
+store.select(indexB)
+store.chat.draft = "slow expect workspace-write"
+store.send()
+store.chat.draft = "first expect workspace-write"
+store.send(queued: true)
+let first = store.chat.entries.last!.id
+store.chat.draft = "second expect workspace-write"
+store.send(queued: true)
+let second = store.chat.entries.last!.id
+store.moveEarlier(second)
+precondition(store.queuedIDs == [second, first])
+store.recover(first)
+precondition(store.chat.draft == "first expect workspace-write" && store.queuedIDs == [second])
+store.stop(continueQueue: true)
+deadline = Date().addingTimeInterval(10)
+while store.running && Date() < deadline { pump() }
+precondition(!store.running && store.queuedIDs.isEmpty)
+precondition(store.chat.entries.contains { $0.id == second && $0.delivery == nil })
+store.recover(pendingB)
+precondition(store.chat.draft == "first expect workspace-write")
+store.chat.draft = ""
+store.recover(pendingB, resend: true)
+deadline = Date().addingTimeInterval(10)
+while store.running && Date() < deadline { pump() }
+precondition(store.chat.entries.last?.role == "Codex")
+let file = URL(fileURLWithPath: CommandLine.arguments[1])
+store.attach([file, file])
+precondition(store.chat.attachments.count == 1)
+let message = Entry.outgoing("saved", files: store.chat.attachments)
+store.chat.entries.append(message)
+store.chat.attachments = []
+store.flush()
+let reopened = Workspace(root: URL(fileURLWithPath: CommandLine.arguments[2]))
+reopened.select(indexA)
+precondition(reopened.chat.id == chatA)
+reopened.select(indexB)
+precondition(reopened.chat.entries.last?.delivery == "未发送")
+reopened.recover(message.id)
+precondition(reopened.chat.draft == "saved" && reopened.chat.attachments == [file.resolvingSymlinksInPath().path])
+let libraryRoot = URL(fileURLWithPath: CommandLine.arguments[2]).appendingPathComponent("sidebar")
+let desk = Workspace(root: libraryRoot)
+let original = desk.chat.id
+desk.newChat()
+precondition(desk.chat.id == original)
+desk.chat.draft = "草稿"
+desk.newChat()
+let newest = desk.chat.id
+precondition(newest != original && desk.project.chats.count == 2)
+desk.updateChat(original) { $0.customTitle = "客户项目"; $0.pinned = true }
+precondition(desk.project.recentChats.first?.id == original)
+desk.chat.entries = [Entry(role: "你", text: "Swift UI"), Entry(role: "Codex", text: "关于 SWIFT 的说明")]
+desk.create("另一个项目")
+desk.chat.entries = [Entry(role: "你", text: "Swift 测试")]
+precondition(desk.library.matches("swift").count == 3)
+let local = desk.library.matches("swift", only: newest)
+precondition(local.count == 2 && local.first?.snippet.contains("SWIFT") == true)
+precondition(desk.library.matches("客户").first?.chatID == original)
+precondition(desk.library.matches("不存在").isEmpty)
+desk.flush()
+let restored = Workspace(root: libraryRoot)
+restored.select(0)
+precondition(restored.project.recentChats.first?.title == "客户项目")
+restored.updateChat(original) { $0.pinned = false }
+precondition(restored.project.recentChats.first?.id == newest)
+restored.updateChat(original) { $0.lastActivity = Date().addingTimeInterval(1) }
+precondition(restored.project.recentChats.first?.id == original && restored.chat.id == newest)
+let oldMessage = Entry(role: "你", text: "原内容", originalDraft: "原内容", originalFiles: [file.path])
+restored.chat.entries.append(oldMessage)
+restored.chat.draft = "已有草稿"
+restored.recover(oldMessage.id)
+precondition(restored.chat.draft == "已有草稿")
+restored.chat.draft = ""
+restored.recover(oldMessage.id)
+precondition(restored.chat.draft == "原内容" && restored.chat.attachments == [file.path])
+precondition(restored.chat.entries.last?.id == oldMessage.id && !restored.running)
+precondition(store.startedAt == nil && store.chat.entries.contains { $0.outcome == "已完成" && $0.elapsed != nil })
+print("Task status, elapsed time and edit as new message OK")
+print("Scoped search, excerpts, pinned titles, recency, draft preservation and unread status OK")
+print("Queue order, edit, stop and continue, retry, draft protection, attachment recovery and project selection OK")
+let folder = libraryRoot.appendingPathComponent("archive")
+let inbox = Workspace(root: folder)
+inbox.signedIn = true
+let savedChat = inbox.chat.id
+inbox.chat.entries.append(Entry(role: "你", text: "归档搜索"))
+inbox.chat.pinned = true
+inbox.chat.draft = "保留草稿"
+inbox.chat.attachments = [file.path]
+inbox.setArchived(savedChat, true)
+precondition(inbox.chat.id != savedChat && inbox.project.chats.count == 2)
+inbox.newChat()
+precondition(inbox.project.chats.count == 2)
+inbox.flush()
+let another = Workspace(root: folder)
+let archived = another.project.chats.first { $0.id == savedChat }!
+precondition(archived.archived == true && archived.pinned == true && archived.draft == "保留草稿")
+precondition(archived.attachments == [file.path] && another.library.matches("归档搜索").first?.chatID == savedChat)
+inbox.setArchived(savedChat, false)
+precondition(inbox.project.chats.first { $0.id == savedChat }!.archived == false)
+inbox.setArchived(savedChat, true)
+inbox.select(0, chat: inbox.project.chats.firstIndex { $0.id == savedChat }!)
+inbox.chat.draft = "approval-test"
+inbox.send()
+precondition(inbox.chat.archived != true && inbox.running)
+inbox.setArchived(savedChat, true)
+precondition(inbox.chat.id == savedChat && inbox.chat.archived != true)
+func waitForApproval(_ key: Int) {
+    let limit = Date().addingTimeInterval(5)
+    while inbox.approval?.requestID != AnyHashable(key) && Date() < limit { pump() }
+    precondition(inbox.approval?.requestID == AnyHashable(key))
+}
+waitForApproval(91)
+let command = inbox.approval!
+precondition(command.details.contains("example-command") && command.allowTitle == "允许一次")
+precondition(inbox.progress == "等待你的审批" && inbox.attentionCount == 1)
+inbox.create("隔离项目")
+precondition(inbox.approval == nil && inbox.awaitingApproval(savedChat))
+inbox.decide(command, allow: true)
+inbox.select(0)
+precondition(inbox.approval?.id == command.id)
+inbox.decide(command, allow: false)
+waitForApproval(92)
+inbox.decide(command, allow: true)
+let permission = inbox.approval!
+precondition(permission.allowTitle == "允许本轮" && permission.details.contains("network"))
+inbox.decide(permission, allow: true)
+waitForApproval(93)
+let edit = inbox.approval!
+precondition(edit.details.contains("sample.swift"))
+inbox.decide(edit, allow: true)
+deadline = Date().addingTimeInterval(5)
+while inbox.running && Date() < deadline { pump() }
+precondition(!inbox.running && inbox.approval == nil && inbox.chat.entries.last?.role == "Codex")
+inbox.chat.draft = "approval-test"
+inbox.send()
+waitForApproval(91)
+let stale = inbox.approval!
+inbox.stop()
+inbox.decide(stale, allow: true)
+precondition(inbox.approval == nil)
+deadline = Date().addingTimeInterval(5)
+while inbox.running && Date() < deadline { pump() }
+precondition(!inbox.running && inbox.approval == nil)
+print("Archive recovery, approval scope, cancellation, queue and isolation OK")
 store.flush()
 SWIFT
 swiftc -module-cache-path "$TMPDIR/ChatGptViewModules" "$work/Workspace.swift" Session.swift Questions.swift CLIExecution.swift "$work/main.swift" -o "$work/check"

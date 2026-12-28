@@ -16,6 +16,29 @@ private struct RunningIndicator: NSViewRepresentable {
     func updateNSView(_ indicator: NSProgressIndicator, context: Context) {}
 }
 
+private struct AttachmentIcon: View {
+    let path: String
+    @State private var preview: NSImage?
+    var body: some View {
+        Group {
+            if let preview = preview {
+                Image(nsImage: preview).resizable().scaledToFill()
+            } else { Image(systemName: "doc").foregroundColor(.secondary) }
+        }.frame(width: 30, height: 30).clipShape(RoundedRectangle(cornerRadius: 5))
+        .onAppear {
+            guard Engine.isImage(path) else { return }
+            DispatchQueue.global(qos: .utility).async {
+                let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                               kCGImageSourceCreateThumbnailWithTransform: true,
+                               kCGImageSourceThumbnailMaxPixelSize: 80] as CFDictionary
+                guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+                      let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return }
+                DispatchQueue.main.async { preview = NSImage(cgImage: image, size: .zero) }
+            }
+        }
+    }
+}
+
 struct Desk: View {
     @Environment(\.colorScheme) private var colorScheme
     private var conversationBackground: Color {
@@ -23,9 +46,21 @@ struct Desk: View {
         return Color(.sRGB, red: channel, green: channel, blue: channel)
     }
     @ObservedObject var store: Workspace
+    @State private var editorHeight: CGFloat = 66
+    @State private var showQueue = false
+    @State private var showStop = false
+    @State private var dropping = false
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
+    @State private var localSearch = false
+    @State private var hits: [ChatHit] = []
+    @State private var searching = false
+    @State private var destination: ChatHit?
+    @State private var jump = UUID()
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     @State private var settings = false
     @State private var showSidebar = true
+    @State private var showArchived = false
     @State private var showModels = false
     @State private var showSpeed = false
     @State private var showComposerPermissions = false
@@ -39,7 +74,8 @@ struct Desk: View {
     @State private var apiKey = ""
 
     func chooseLogin() {
-        guard !store.busy && !store.anyRunning else { return }
+        guard !store.anyRunning else { store.notice = "请先结束所有项目中的任务，再切换登录方式。"; return }
+        guard !store.busy else { return }
         showLoginChoice = true
     }
 
@@ -205,7 +241,7 @@ struct Desk: View {
         let name = newProjectName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         store.create(name)
-        query = ""
+        clearSearch()
         showCreateProject = false
     }
 
@@ -231,8 +267,8 @@ struct Desk: View {
                     ForEach(Array(store.library.projects.enumerated()), id: \.element.id) { index, project in
                         let selected = store.library.projectIndex == index
                         Button {
-                            store.select(index)
-                            query = ""
+                            store.select(index, chat: store.waitingChat(in: project))
+                            clearSearch()
                             showProjects = false
                         } label: {
                             HStack(spacing: 12) {
@@ -245,7 +281,7 @@ struct Desk: View {
                                     Text("\(project.chats.count) 个对话").font(.system(size: 11)).foregroundColor(.secondary)
                                 }
                                 Spacer()
-                                if store.isRunning(project: project.id) {
+                                if let pending = store.waitingChat(in: project) { waitingLabel(store.awaitingApproval(project.chats[pending].id)) } else if store.isRunning(project: project.id) {
                                     RunningIndicator().frame(width: 14, height: 14).compatibleHelp("对话执行中")
                                 }
                                 if selected { CompatibleSymbol("checkmark.circle.fill").foregroundColor(.accentColor) }
@@ -318,28 +354,172 @@ struct Desk: View {
         store.changeAccess(access)
     }
 
-    func row(_ title: String, _ symbol: String, _ active: Bool, running: Bool = false, action: @escaping () -> Void) -> some View {
+    private func waitingLabel(_ approval: Bool) -> some View {
+        Label(approval ? "待审批" : "待回答", systemImage: approval ? "lock.shield.fill" : "questionmark.circle.fill")
+            .font(.caption).foregroundColor(.orange).fixedSize()
+    }
+
+    func row(_ title: String, _ symbol: String, _ active: Bool, running: Bool = false, waiting: Bool = false, approval: Bool = false, unread: Bool = false, failed: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
                 CompatibleSymbol(symbol).frame(width: 18)
                 Text(title).chatTextStyle().lineLimit(1)
                 Spacer()
-                if running { RunningIndicator().frame(width: 14, height: 14).compatibleHelp("对话执行中") }
+                if unread {
+                    if failed {
+                        Image(systemName: "exclamationmark.circle.fill").foregroundColor(.red).help("任务失败")
+                    } else {
+                        Circle().fill(Color.accentColor).frame(width: 8, height: 8).help("有新回复")
+                    }
+                }
+                if waiting { waitingLabel(approval) } else if running { RunningIndicator().frame(width: 14, height: 14).compatibleHelp("对话执行中") }
             }.padding(.horizontal, 9).padding(.vertical, 7).contentShape(Rectangle())
                 .background(active ? Color.primary.opacity(0.09) : Color.clear).cornerRadius(8)
         }.buttonStyle(PlainButtonStyle())
     }
 
-    private var chatResults: [(projectIndex: Int, chatIndex: Int, chat: Chat)] {
-        store.library.projects.enumerated().flatMap { projectIndex, project in
-            project.chats.enumerated().compactMap { chatIndex, chat in
-                let inCurrentProject = projectIndex == store.library.projectIndex
-                let matches = query.isEmpty || chat.title.localizedCaseInsensitiveContains(query) ||
-                    chat.entries.contains(where: { $0.text.localizedCaseInsensitiveContains(query) })
-                guard (query.isEmpty ? inCurrentProject : matches) else { return nil }
-                return (projectIndex, chatIndex, chat)
+    private func rename(_ chat: Chat) {
+        let alert = NSAlert()
+        alert.messageText = "重命名对话"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 26))
+        field.stringValue = chat.title
+        field.placeholderString = "留空恢复自动标题"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "保存")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        store.updateChat(chat.id) { $0.customTitle = value.isEmpty ? nil : value }
+    }
+
+    private func clearSearch() {
+        query = ""
+        localSearch = false
+        searchFocused = false
+        destination = nil
+        hits = []
+    }
+
+    private func openHit(_ hit: ChatHit) {
+        guard let p = store.library.projects.firstIndex(where: { $0.id == hit.projectID }),
+              let c = store.library.projects[p].chats.firstIndex(where: { $0.id == hit.chatID }) else { return }
+        store.select(p, chat: c)
+        destination = hit
+        jump = UUID()
+    }
+
+    private var searchKey: String {
+        (localSearch ? store.chat.id.uuidString : "*") + term
+    }
+
+    private var searchBox: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass").foregroundColor(.secondary)
+            TextField(localSearch ? "搜索当前对话" : "搜索所有项目和对话", text: $query)
+                .textFieldStyle(.plain).focused($searchFocused)
+                .onSubmit {
+                    guard !hits.isEmpty else { return }
+                    let index = hits.firstIndex { $0.id == destination?.id } ?? -1
+                    openHit(hits[(index + 1) % hits.count])
+                    searchFocused = true
+                }
+                .onExitCommand { clearSearch() }
+            if !query.isEmpty || localSearch {
+                Button(action: clearSearch) { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).help("退出搜索")
+            }
+        }.padding(.horizontal, 9).padding(.vertical, 7)
+            .background(Color.primary.opacity(0.045)).cornerRadius(8)
+            .task(id: searchKey) {
+                destination = nil
+                hits = []
+                searching = !term.isEmpty
+                guard searching else { return }
+                do { try await Task.sleep(nanoseconds: 160_000_000) } catch { return }
+                let snapshot = store.library
+                let needle = term
+                let scope = localSearch ? store.chat.id : nil
+                let worker = Task.detached(priority: .userInitiated) { snapshot.matches(needle, only: scope) }
+                let results = await withTaskCancellationHandler(operation: { await worker.value },
+                                                                onCancel: { worker.cancel() })
+                guard !Task.isCancelled else { return }
+                hits = results
+                searching = false
+            }
+    }
+
+    private var searchResults: some View {
+        LazyVStack(alignment: .leading, spacing: 5) {
+            Text(searching ? "搜索中…" : (localSearch ? "当前对话" : "所有项目") + " · \(hits.count) 条结果")
+                .font(.caption).foregroundColor(.secondary)
+            if !searching && hits.isEmpty { Text("没有匹配的对话消息").foregroundColor(.secondary) }
+            ForEach(hits) { hit in
+                if let project = store.library.projects.first(where: { $0.id == hit.projectID }),
+                   let chat = project.chats.first(where: { $0.id == hit.chatID }) {
+                    let heading = (chat.archived == true ? "已归档 · " : "") + project.name + " · " + chat.title
+                    Button { openHit(hit) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: heading).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                            highlighted(hit.snippet, matching: term).lineLimit(2)
+                        }.padding(7).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(destination?.id == hit.id ? Color.accentColor.opacity(0.13) : .clear)
+                            .cornerRadius(8).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }
+        }.padding(.horizontal, 6)
+    }
+
+    private var recentList: some View {
+        let chats = store.project.recentChats
+        let archived = chats.filter { $0.archived == true }
+        return Group {
+            chatRows(chats.filter { $0.archived != true })
+            if !archived.isEmpty {
+                Button { showArchived.toggle() } label: {
+                    HStack {
+                        Image(systemName: "archivebox")
+                        Text("已归档 · \(archived.count)")
+                        Spacer()
+                        Image(systemName: showArchived ? "chevron.down" : "chevron.right")
+                    }.font(.caption).foregroundColor(.secondary).padding(9).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if showArchived { chatRows(archived) }
             }
         }
+    }
+
+    private func chatRows(_ chats: [Chat]) -> some View {
+        ForEach(chats) { chat in
+            let pinned = chat.pinned == true
+            row(chat.title, chat.archived == true ? "archivebox" : (pinned ? "pin.fill" : "bubble.left"), store.chat.id == chat.id,
+                running: store.isRunning(chat: chat.id), waiting: store.waiting(chat: chat.id), approval: store.awaitingApproval(chat.id),
+                unread: chat.unread == true, failed: chat.lastFailed == true) {
+                guard let index = store.project.chats.firstIndex(where: { $0.id == chat.id }) else { return }
+                clearSearch()
+                store.select(store.library.projectIndex, chat: index)
+            }.contextMenu {
+                if chat.archived != true {
+                    Button(pinned ? "取消置顶" : "置顶") { store.updateChat(chat.id) { $0.pinned = !pinned } }
+                }
+                Button(chat.archived == true ? "恢复到最近" : "归档对话") {
+                    store.setArchived(chat.id, chat.archived != true)
+                }.disabled(store.isRunning(chat: chat.id))
+                Button("重命名…") { rename(chat) }
+                Divider()
+                Button("删除对话…") {
+                    if let index = store.project.chats.firstIndex(where: { $0.id == chat.id }) {
+                        store.removeChat(project: store.library.projectIndex, chat: index)
+                    }
+                }.disabled(store.isRunning(chat: chat.id))
+            }
+        }
+    }
+
+    private func startChat() {
+        clearSearch()
+        store.newChat()
     }
 
     var sidebar: some View {
@@ -347,59 +527,46 @@ struct Desk: View {
             HStack(spacing: 8) {
                 CompatibleSymbol("circle.hexagongrid.fill").font(.system(size: 17))
                 Text("ChatGPT").font(.system(size: 14, weight: .semibold))
-                CompatibleSymbol("chevron.down").font(.system(size: 9, weight: .semibold)).foregroundColor(.secondary)
                 Spacer()
-                Button(action: { query = ""; store.newChat() }) { CompatibleSymbol("square.and.pencil") }
+                Button(action: startChat) { CompatibleSymbol("square.and.pencil") }
                     .buttonStyle(PlainButtonStyle()).compatibleHelp("新对话")
             }.padding(.horizontal, 8).padding(.vertical, 7)
-            TextField("搜索对话", text: $query).textFieldStyle(PlainTextFieldStyle())
-                .padding(.horizontal, 9).padding(.vertical, 7)
-                .background(Color.primary.opacity(0.045)).cornerRadius(8)
+            searchBox
             ScrollView {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Button(action: { showProjects = true }) {
-                            HStack(spacing: 4) {
-                                Text("项目").font(.system(size: 11, weight: .medium))
-                                CompatibleSymbol("arrow.up.right").font(.system(size: 8, weight: .semibold))
-                            }.foregroundColor(.secondary)
-                        }.buttonStyle(PlainButtonStyle()).compatibleHelp("查看我的项目")
-                        Spacer()
-                        Button(action: { nameProject(create: true) }) { CompatibleSymbol("plus") }
-                            .buttonStyle(PlainButtonStyle()).compatibleHelp("创建项目")
-                    }.padding(.horizontal, 9).padding(.top, 10).padding(.bottom, 3)
-                    ForEach(Array(store.library.projects.enumerated()), id: \.element.id) { index, project in
-                        if query.isEmpty || project.name.localizedCaseInsensitiveContains(query) {
-                            row(project.name, "folder", store.library.projectIndex == index,
-                                running: store.isRunning(project: project.id)) {
-                                store.select(index); query = ""
-                            }
-                            .contextMenu {
-                                Button("删除项目…") { store.removeProject(project.id) }
-                                    .disabled(store.isRunning(project: project.id))
-                            }
-                        }
-                    }
-                    Text("最近").font(.system(size: 11, weight: .medium)).foregroundColor(.secondary)
-                        .padding(.horizontal, 9).padding(.top, 17).padding(.bottom, 3)
-                    ForEach(Array(chatResults.enumerated()), id: \.element.chat.id) { _, result in
-                        row(result.chat.title, "bubble.left",
-                            store.library.projectIndex == result.projectIndex && store.library.chatIndex == result.chatIndex,
-                            running: store.isRunning(chat: result.chat.id)) {
-                            store.select(result.projectIndex, chat: result.chatIndex)
-                            query = ""
-                        }
-                        .contextMenu {
-                            Button(action: {
-                                store.removeChat(project: result.projectIndex, chat: result.chatIndex)
-                            }) {
-                                HStack {
-                                    CompatibleSymbol("trash")
-                                    Text("删除对话")
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    if !localSearch || term.isEmpty {
+                        HStack {
+                            Button(action: { showProjects = true }) {
+                                HStack(spacing: 4) {
+                                    Text("项目").font(.system(size: 11, weight: .medium))
+                                    CompatibleSymbol("arrow.up.right").font(.system(size: 8, weight: .semibold))
+                                }.foregroundColor(.secondary)
+                            }.buttonStyle(PlainButtonStyle()).compatibleHelp("查看我的项目")
+                            Spacer()
+                            Button(action: { nameProject(create: true) }) { CompatibleSymbol("plus") }
+                                .buttonStyle(PlainButtonStyle()).compatibleHelp("创建项目")
+                        }.padding(.horizontal, 9).padding(.top, 10).padding(.bottom, 3)
+                        ForEach(Array(store.library.projects.enumerated()), id: \.element.id) { index, project in
+                            if term.isEmpty || project.name.localizedCaseInsensitiveContains(term) {
+                                row(project.name, "folder", store.library.projectIndex == index,
+                                    running: store.isRunning(project: project.id), waiting: store.waitingChat(in: project) != nil,
+                                    approval: project.chats.contains { store.awaitingApproval($0.id) },
+                                    unread: project.chats.contains { $0.unread == true },
+                                    failed: project.chats.contains { $0.unread == true && $0.lastFailed == true }) {
+                                    store.select(index, chat: store.waitingChat(in: project)); clearSearch()
                                 }
-                            }.disabled(store.isRunning(chat: result.chat.id))
+                                .contextMenu {
+                                    Button("删除项目…") { store.removeProject(project.id) }
+                                        .disabled(store.isRunning(project: project.id))
+                                }
+                            }
                         }
                     }
+                    if term.isEmpty {
+                        Text("最近").font(.system(size: 11, weight: .medium)).foregroundColor(.secondary)
+                            .padding(.horizontal, 9).padding(.top, 17).padding(.bottom, 3)
+                        recentList
+                    } else { searchResults }
                 }
             }
             Divider()
@@ -703,7 +870,7 @@ struct Desk: View {
                 }.frame(maxWidth: .infinity).padding(.horizontal, inset).padding(.top, 100)
             }.frame(maxWidth: .infinity)
         } else {
-            Transcript(entries: store.chat.entries, directory: store.workingDirectory.path, running: store.running, store: store, inset: inset, panelWidth: panelWidth)
+            Transcript(destination: destination?.chatID == store.chat.id ? destination : nil, jump: jump, term: term, entries: store.chat.entries, directory: store.workingDirectory.path, running: store.running, store: store, inset: inset, panelWidth: panelWidth)
                 .equatable().id(store.chat.id)
         }
     }
@@ -734,8 +901,99 @@ struct Desk: View {
         store.chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var inputHint: String {
+        if store.stopping { return "正在停止，请稍候…" }
+        if store.running { return store.canSteer ? "回车补充当前任务，⌘ 回车排队…" : "输入下一条消息，回车排队…" }
+        return "输入消息，Shift + 回车换行，可粘贴截图…"
+    }
+
+    private func submit() {
+        guard store.signedIn else { chooseLogin(); return }
+        let queue = store.canSteer && NSApp.currentEvent?.modifierFlags.contains(.command) == true
+        store.send(queued: queue)
+    }
+
+    private var queueButton: some View {
+        Button { showQueue.toggle() } label: {
+            Label("排队中 \(store.queuedIDs.count) 条 · 管理", systemImage: "list.number")
+        }.buttonStyle(.plain).foregroundColor(.accentColor)
+        .popover(isPresented: $showQueue) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("按顺序执行").font(.headline)
+                    ForEach(store.queuedIDs, id: \.self) { id in
+                        if let entry = store.chat.entries.first(where: { $0.id == id }) {
+                            Divider()
+                            Text(verbatim: entry.text).lineLimit(3)
+                            HStack {
+                                Button("上移") { store.moveEarlier(id) }.disabled(store.queuedIDs.first == id)
+                                Button("撤回编辑") { store.recover(id); showQueue = false }
+                                Spacer()
+                                Button("取消排队") { store.cancelQueued(id) }
+                            }
+                        }
+                    }
+                }.padding(14)
+            }.frame(width: 330, height: 240)
+        }
+    }
+
+    private var attachments: some View {
+        ScrollView(.horizontal, showsIndicators: true) {
+            HStack(spacing: 8) {
+                ForEach(store.chat.attachments, id: \.self) { path in
+                    HStack(spacing: 6) {
+                        AttachmentIcon(path: path)
+                        Text(URL(fileURLWithPath: path).lastPathComponent)
+                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: 135)
+                        Button { store.chat.attachments.removeAll { $0 == path } } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
+                        }.buttonStyle(.plain).accessibilityLabel("移除附件")
+                    }.padding(6).background(Color.primary.opacity(0.055)).cornerRadius(9).help(path)
+                }
+            }
+        }.frame(height: 55)
+    }
+
+    private var stopButton: some View {
+        Button {
+            if store.queuedIDs.isEmpty { store.stop() } else { showStop = true }
+        } label: {
+            Image(systemName: "stop.circle").font(.system(size: 19))
+                .frame(width: 28, height: 28).contentShape(Circle())
+        }
+        .buttonStyle(.plain).accessibilityLabel("停止当前对话的任务")
+        .help("停止当前对话的任务").disabled(store.stopping)
+        .popover(isPresented: $showStop) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("当前对话还有 \(store.queuedIDs.count) 条排队消息").font(.headline)
+                Button("停止当前任务，继续队列") { showStop = false; store.stop(continueQueue: true) }
+                Button("停止当前任务并取消排队") { showStop = false; store.stop() }
+                Button("返回") { showStop = false }
+            }.padding()
+        }
+    }
+
+    private func taskStatus(_ start: Date) -> some View {
+        let label = store.progress
+        return HStack(spacing: 7) {
+            if store.question != nil {
+                Image(systemName: "questionmark.circle.fill").foregroundColor(.orange)
+            } else {
+                RunningIndicator().frame(width: 13, height: 13)
+            }
+            Text(verbatim: label).lineLimit(1).truncationMode(.tail).help(label)
+            Spacer(minLength: 6)
+            TimelineView(.periodic(from: start, by: 1)) { context in
+                Text(durationText(max(0, Int(context.date.timeIntervalSince(start)))))
+                    .monospacedDigit().fixedSize()
+            }
+        }.font(.caption).foregroundColor(.secondary)
+    }
+
     var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let start = store.startedAt { taskStatus(start) }
             if let question = store.question {
                 QuestionCard(item: question, store: store).id(question.id)
             }
@@ -754,36 +1012,30 @@ struct Desk: View {
                     Button("关闭") { store.notice = "" }
                 }
             }
-            ForEach(store.chat.attachments, id: \.self) { path in
-                Button("×  " + URL(fileURLWithPath: path).lastPathComponent) {
-                    store.chat.attachments.removeAll { $0 == path }
-                }.compatibleHelp(path)
-            }
-            Composer(text: $store.chat.draft,
-                     hint: store.running ? (!store.canSteer ? "输入下一条消息，回车排队…" : "继续补充到当前任务，或排队等下一轮…") : "输入消息，Shift + 回车换行…") {
-                store.send()
-            }.frame(height: 66).id(store.chat.id)
+            if !store.queuedIDs.isEmpty { queueButton.disabled(store.stopping) }
+            if !store.chat.attachments.isEmpty { attachments }
+            Composer(text: $store.chat.draft, hint: inputHint, focusRequest: store.focusRequest, receiveFiles: store.attach,
+                     receiveImage: store.pasteImage, resize: { editorHeight = $0 }) {
+                submit()
+            }.frame(height: store.question == nil ? editorHeight : min(90, editorHeight)).id(store.chat.id)
             HStack {
                 attachmentButton
                 permissionButton
                 speedMenu
                 Spacer(minLength: 0)
                 if store.busy {
-                    if #available(macOS 11.0, *) {
-                        ProgressView().scaleEffect(0.55).frame(width: 20, height: 20)
-                    } else {
-                        Text("…").frame(width: 20, height: 20)
-                    }
-                    Button(action: { store.stop() }) { CompatibleSymbol("stop.fill") }
-                        .compatibleHelp("停止当前任务和待执行指令")
+                    if !store.running { RunningIndicator().frame(width: 16, height: 16) }
+                    stopButton
                 }
-                if store.canSteer {
-                    Button("排队") { store.send(queued: true) }
-                        .disabled(emptyDraft).compatibleHelp("当前任务结束后按顺序执行")
+                if store.canSteer && !store.stopping {
+                    EnqueueButton(disabled: emptyDraft) { store.send(queued: true) }
                 }
-                if store.signedIn && (!store.busy || store.running) {
+                if store.signedIn && !store.stopping && (!store.busy || store.running) {
                     Button(action: { store.send() }) {
-                        CompatibleSymbol("arrow.up.circle.fill").font(.system(size: 29))
+                        HStack(spacing: 3) {
+                            if store.running && !store.canSteer { Text("排队").font(.caption) }
+                            CompatibleSymbol("arrow.up.circle.fill").font(.system(size: 29))
+                        }
                             .foregroundColor(emptyDraft ? .secondary : .primary)
                     }.buttonStyle(PlainButtonStyle()).disabled(emptyDraft)
                         .compatibleHelp(store.running ? (!store.canSteer ? "排队（回车）" : "补充到当前任务（回车）") : "发送（回车）")
@@ -822,14 +1074,70 @@ struct Desk: View {
                             .compatibleHelp("项目设置").disabled(store.busy)
                     }.padding(14)
                     Divider()
+                    if store.chat.archived == true {
+                        HStack {
+                            Label("已归档，发送新消息将恢复此对话", systemImage: "archivebox")
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Button("恢复到最近") { store.setArchived(store.chat.id, false) }
+                        }.font(.caption).padding(.horizontal, 16).padding(.vertical, 6)
+                    }
                     if store.chat.entries.isEmpty {
                         emptyHome
                     } else {
                         history(inset: inset, panelWidth: panel.size.width)
-                        composer.frame(maxWidth: 820).padding(.horizontal, inset).frame(maxWidth: .infinity)
+                        Group {
+                            if let request = store.approval {
+                                ApprovalCard(item: request, store: store, stop: stopButton).id(request.id)
+                                    .padding(.vertical, 12)
+                            } else { composer }
+                        }.frame(maxWidth: 820).padding(.horizontal, inset).frame(maxWidth: .infinity)
                     }
                 }
             }.background(conversationBackground)
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(dropping ? Color.accentColor : .clear, lineWidth: 3).allowsHitTesting(false))
+            .onDrop(of: ["public.file-url"], isTargeted: $dropping) { providers in
+                let chatID = store.chat.id
+                for provider in providers {
+                    provider.loadDataRepresentation(forTypeIdentifier: "public.file-url") { data, _ in
+                        DispatchQueue.main.async {
+                            guard store.chat.id == chatID, let data = data,
+                                  let url = URL(dataRepresentation: data, relativeTo: nil) else {
+                                store.notice = "未添加文件，请在目标对话中重新拖放。"
+                                return
+                            }
+                            store.attach([url])
+                        }
+                    }
+                }
+                return true
+            }
+            .onChange(of: store.chat.id) { _ in
+                showQueue = false
+                showStop = false
+                if store.chat.archived == true { showArchived = true }
+            }
+            .onChange(of: store.queuedIDs) { ids in
+                showStop = false
+                if ids.isEmpty { showQueue = false }
+            }
+        }.onChange(of: store.attentionCount) { count in
+            NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
+        }.onAppear {
+            let count = store.attentionCount
+            NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
+        }.onReceive(NotificationCenter.default.publisher(for: .deskShortcut)) { note in
+            switch note.object as? String {
+            case "n": startChat()
+            case "b": showSidebar.toggle()
+            case "k", "f":
+                localSearch = (note.object as? String) == "f"
+                showSidebar = true
+                DispatchQueue.main.async { searchFocused = true }
+            case ",": if !store.busy { settings = true }
+            case "o": if !store.busy || store.running { store.choose(folders: false) }
+            default: break
+            }
         }.sheet(isPresented: $settings) { preferences }
             .sheet(isPresented: $showProjects) { projectsPanel }
             .sheet(isPresented: $showCreateProject) { createProjectPanel }
@@ -846,6 +1154,68 @@ private extension View {
             .background(Color(NSColor.textBackgroundColor))
             .overlay(RoundedRectangle(cornerRadius: 13).stroke(Color.primary.opacity(0.055)))
             .cornerRadius(13)
+    }
+}
+
+private struct EnqueueButton: View {
+    let disabled: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: "clock").font(.system(size: 11))
+                Text("排队").font(.system(size: 12))
+            }
+            .fixedSize()
+            .foregroundColor(hovering && !disabled ? .primary : .secondary)
+            .padding(.horizontal, 7).frame(height: 28)
+            .background(Capsule().fill(Color.primary.opacity(hovering && !disabled ? 0.065 : 0)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.return, modifiers: .command)
+        .disabled(disabled)
+        .onHover { hovering = $0 }
+        .accessibilityLabel("排队发送")
+        .help("当前任务结束后按顺序执行（⌘ 回车）")
+    }
+}
+
+private struct ApprovalCard<Stop: View>: View {
+    let item: CLIApproval
+    let store: Workspace
+    let stop: Stop
+    @State private var ready = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "lock.shield.fill").foregroundColor(.orange)
+                Text(item.title).font(.headline)
+                Text(verbatim: item.project).foregroundColor(.secondary).lineLimit(1)
+                Spacer()
+                stop
+            }
+            ScrollView {
+                Text(verbatim: item.details).font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+            }.frame(height: 144).background(Color.primary.opacity(0.045)).cornerRadius(8)
+            HStack {
+                Text("仅对当前任务生效").font(.caption).foregroundColor(.secondary)
+                Spacer()
+                Button("拒绝") { store.decide(item, allow: false) }
+                Button(item.allowTitle) { store.decide(item, allow: true) }
+            }.disabled(!ready)
+        }.padding(14).background(Color(NSColor.textBackgroundColor)).cornerRadius(14)
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.orange.opacity(0.45)))
+            .task {
+                // Prevent a double click from also answering the next request.
+                do { try await Task.sleep(nanoseconds: 450_000_000) } catch { return }
+                ready = true
+            }
     }
 }
 
@@ -924,19 +1294,39 @@ private struct SelectionRow: View {
     }
 }
 
+private func durationText(_ seconds: Int) -> String {
+    if seconds < 1 { return "不足 1 秒" }
+    if seconds < 60 { return "\(seconds) 秒" }
+    if seconds < 3600 { return "\(seconds / 60) 分 \(seconds % 60) 秒" }
+    return "\(seconds / 3600) 小时 \(seconds / 60 % 60) 分"
+}
+
 struct Message: View, Equatable {
     let fallbackDirectory: URL
     static func == (lhs: Message, rhs: Message) -> Bool { lhs.width == rhs.width && lhs.entry == rhs.entry && lhs.fallbackDirectory == rhs.fallbackDirectory }
     let entry: Entry
     let width: CGFloat
+    let recover: (Bool) -> Void
     let cancel: () -> Void
 
+    @State private var copyFeedback: String?
+    @State private var resetCopy: DispatchWorkItem?
+
     var copyButton: some View {
-        Button(action: {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(entry.text, forType: .string)
-        }) { CompatibleSymbol("doc.on.doc") }
-            .buttonStyle(PlainButtonStyle()).foregroundColor(.secondary).compatibleHelp("复制")
+        Button {
+            let board = NSPasteboard.general
+            board.clearContents()
+            copyFeedback = board.setString(entry.text, forType: .string) ? "已复制" : "复制失败"
+            resetCopy?.cancel()
+            let job = DispatchWorkItem { copyFeedback = nil }
+            resetCopy = job
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: job)
+        } label: {
+            if let feedback = copyFeedback { Text(feedback).font(.caption) }
+            else { CompatibleSymbol("doc.on.doc") }
+        }.buttonStyle(.plain).foregroundColor(.secondary).help("复制整条消息")
+            .accessibilityLabel(copyFeedback ?? "复制整条消息")
+            .onDisappear { resetCopy?.cancel(); resetCopy = nil; copyFeedback = nil }
     }
 
     @ViewBuilder var content: some View {
@@ -952,9 +1342,22 @@ struct Message: View, Equatable {
                     .background(Color.primary.opacity(0.075)).cornerRadius(18)
                     .frame(maxWidth: width * 0.76, alignment: .trailing)
                 HStack {
+                    if let outcome = entry.outcome, let seconds = entry.elapsed, entry.delivery == nil {
+                        Text(outcome + " · " + durationText(seconds)).foregroundColor(.secondary)
+                    }
+                    if entry.delivery == nil || entry.delivery == "已追加" {
+                        Button { recover(false) } label: { Image(systemName: "pencil") }
+                            .buttonStyle(.plain).foregroundColor(.secondary)
+                            .help("放回输入框编辑，发送为新消息，保留原对话")
+                            .accessibilityLabel("编辑为新消息")
+                    }
                     if let state = entry.delivery {
                         Text(state).foregroundColor(.secondary)
                         if state == "排队中" { Button("取消", action: cancel) }
+                        if ["未发送", "已取消", "发送状态未知"].contains(state) {
+                            Button("恢复到输入框") { recover(false) }
+                            if state == "未发送" { Button("重新发送") { recover(true) } }
+                        }
                     }
                     copyButton
                 }.font(.caption)
@@ -977,17 +1380,59 @@ struct Message: View, Equatable {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+extension Notification.Name {
+    static let deskShortcut = Notification.Name("ChatGptView.deskShortcut")
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private var confirmedExit = false
+
+    var presentExitAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+
+    private func confirmExit() -> Bool {
+        guard store.anyRunning else { return true }
+        let alert = NSAlert()
+        alert.messageText = "还有任务正在运行"
+        alert.informativeText = "后台运行会隐藏窗口，点击 Dock 图标可返回。退出将停止所有项目的任务，排队消息将保留为未发送。"
+        alert.addButton(withTitle: "后台运行")
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "停止全部并退出")
+        switch presentExitAlert(alert) {
+        case .alertFirstButtonReturn: window.orderOut(nil); return false
+        case .alertThirdButtonReturn: confirmedExit = true; return true
+        default: return false
+        }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { store.markRead() }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { confirmExit() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        confirmedExit || confirmExit() ? .terminateNow : .terminateCancel
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        window.makeKeyAndOrderFront(nil)
+        return true
+    }
     private let updates = UpdateChecker()
-    let store: Workspace = {
+    let store: Workspace
+
+    init(store: Workspace) {
+        self.store = store
+        super.init()
+    }
+
+    override convenience init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let current = support.appendingPathComponent("ChatGptView")
-        return Workspace(root: current)
-    }()
+        self.init(store: Workspace(root: current))
+    }
     var window: NSWindow!
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 740),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        store.isVisible = { [weak self] in self?.window?.isKeyWindow == true }
+        window.delegate = self
         window.title = ""
         window.contentView = NSHostingView(rootView: Desk(store: store))
         window.minSize = NSSize(width: 740, height: 530)
@@ -1002,6 +1447,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(withTitle: "当前版本 \(updates.currentVersion ?? "未知")", action: nil, keyEquivalent: "").isEnabled = false
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "退出 ChatGptView", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let chats = NSMenu(title: "对话")
+        menu.addItem(withTitle: "对话", action: nil, keyEquivalent: "").submenu = chats
+        for (title, key) in [("新建对话","n"), ("搜索所有对话","k"), ("搜索当前对话","f"),
+                             ("切换侧边栏","b"), ("添加附件…","o"), ("项目设置…",",")] {
+            chats.addItem(withTitle: title, action: #selector(shortcut(_:)), keyEquivalent: key).target = self
+        }
         let edit = NSMenu(title: "编辑")
         menu.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
         for (title, selector, key) in [("撤销","undo:","z"), ("剪切","cut:","x"), ("复制","copy:","c"),
@@ -1013,6 +1464,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.checkLogin()
         updates.check()
     }
+    @objc private func shortcut(_ sender: NSMenuItem) {
+        guard window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        window.makeKeyAndOrderFront(nil)
+        NotificationCenter.default.post(name: .deskShortcut, object: sender.keyEquivalent)
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) { store.stopAll(); store.flush() }
 }
